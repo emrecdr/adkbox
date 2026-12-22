@@ -45,7 +45,7 @@ Always invoke the `.venv` Python interpreter directly (outer IDE/CLI sandboxes b
 - `from adk import reviewer, architect` (plus any additional valid app package discovered under `adk_apps/`).
 - `await <app>.ask(prompt: str, session_id: str | None = None) -> str` — type-checked with `ty` before execution.
 - Read-only `/src` mount: always use POSIX paths (`Path("/src/...")`), even on Windows.
-- Other projects: the user can add folders with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example `/shop=C:\work\shop\src`. Read them as `Path("/shop/...")`. List a folder with `iterdir()`: for a wrong folder, `glob()` and `rglob()` return an empty list and no error. Do not change this setting yourself: ask the user.
+- Other projects: the user can add folders with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example `/shop=C:\work\shop\src`. Read them as `Path("/shop/...")`. Call `is_dir()` on the folder before `glob()` or `rglob()`: for a wrong folder, they return an empty list and no error. Do not change this setting yourself: ask the user.
 - The text of each `ask()` prompt goes to Google. Send only the files that the task needs.
 - `session_id` is ephemeral and scoped to a single script execution; keep follow-up turns in the same script.
 
@@ -137,7 +137,7 @@ print(f"## Reviewer\n{review}\n\n## Architect\n{design}")
 
 - **Supported stdlib:** `asyncio` (`gather`, `sleep`), `pathlib`, `json`, `re`, `csv`, `collections`, `dataclasses`, `itertools`, `functools`, `math`. `ast`, `difflib`, `textwrap`, `asyncio.create_task`, and `asyncio.wait` are not available.
 - **Forbidden inside scripts:** third-party imports, network sockets, `os.environ`, `.env` access, `getattr`, `asyncio.gather(..., return_exceptions=True)`, `async for`, `async with`, and async comprehensions.
-- **Resource limits:** `32 MB` heap, `5 s` CPU slice (paused during host `await`), `100` recursion depth, `100` suspensions (an awaited `ask()` costs one, or two inside `asyncio.gather`; a file read costs one; make at most 45 parallel calls), `64 KiB` printed output cap, and a `600 s` wall-clock limit per script (`ADK_SCRIPT_TIMEOUT_SECS`).
+- **Resource limits:** `32 MB` heap, `5 s` CPU slice (paused during host `await`), `100` recursion depth, `100` suspensions (an awaited `ask()` costs one, or two inside `asyncio.gather`; each file operation costs one, also `is_dir()` or `stat()`, but one `rglob()` lists a whole folder tree; make at most 45 parallel calls), `64 KiB` printed output cap, and a `600 s` wall-clock limit per script (`ADK_SCRIPT_TIMEOUT_SECS`).
 - **Host call limits:** `120 s` per `ask()` (`ADK_CALL_TIMEOUT_SECS`; queue time does not count) and `8` calls at once (`ADK_MAX_CONCURRENCY`).
 - Most errors print a `[Header]` on stderr. Follow the `Hint:` line when there is one.
 
@@ -152,7 +152,7 @@ print(f"## Reviewer\n{review}\n\n## Architect\n{design}")
 | `1` (`[Sandbox Runtime Error]`) | The script or an `ask()` call failed. Read the error text; the rows below cover common causes. |
 | `1` (`Permission denied: '/...'`) | The path is outside the readable folders. Use a folder from the `Hint:` line, or ask the user to add one with `ADKBOX_EXTRA_MOUNTS`. |
 | `1` (`timed out after ...s`) | One `ask()` call passed its time limit. Ask for a shorter answer, or wrap calls as in Recipe E. |
-| `1` (`suspension limit 100 exceeded`) | Too many `ask()` calls or file reads; all replies are lost. Make at most 45 parallel calls or split the work across runs. |
+| `1` (`suspension limit 100 exceeded`) | Too many `ask()` calls or file operations; all replies are lost. Make at most 45 parallel calls or split the work across runs. |
 | `1` (`[Sandbox Error]`) | The sandbox did not start, for example because antivirus software blocks it. Do not change the script. Tell the user. |
 | `1` (`[Boundary Conversion Error]` / `[Sandbox Worker Crash]`) | Rare. A value could not leave the sandbox, or the sandbox process stopped. Simplify the script and rerun it once. If it fails again, tell the user. |
 | `1` (`[Output Limit Exceeded]`) | Printed more than `64 KiB`; only the head and tail of the output are returned. Distill/summarize inside Python before calling `print(...)`. |

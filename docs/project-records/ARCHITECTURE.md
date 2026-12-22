@@ -64,7 +64,7 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
 - **App:** one Google ADK agent package in `adk_apps/`. Not the whole project.
 - **Bridge:** the code in `agent_bridge/`. Not a server.
 - **Sandbox script:** the short Python script that a coding agent sends to the bridge. Not host code.
-- **Suspension:** one pause of a sandbox script while it waits for the host. Model calls and file reads both cause them, so the limit on suspensions also limits the model calls in one script.
+- **Suspension:** one pause of a sandbox script while it waits for the host. Model calls and file operations both cause them, so the limit on suspensions also limits the model calls in one script.
 
 ## Cross-cutting rules
 

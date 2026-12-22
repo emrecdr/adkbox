@@ -13,14 +13,14 @@ Available pre-registered virtual modules (type-checked with `ty` before executio
 
 Mounted files:
 - Repository `src/` is mounted read-only at POSIX path `/src` (always use `pathlib.Path("/src/...")`, even on Windows).
-- The user can add source folders of other projects with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example as `/shop`. When a path is wrong, the `Hint:` line names the folders that a script can read. `glob()` and `rglob()` give no error for a wrong folder, only an empty list: list the folder with `iterdir()` first. Do not change this setting yourself: ask the user.
+- The user can add source folders of other projects with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example as `/shop`. When a path is wrong, the `Hint:` line names the folders that a script can read. `glob()` and `rglob()` give no error for a wrong folder, only an empty list: call `is_dir()` on the folder first. Do not change this setting yourself: ask the user.
 - The text of each `ask()` prompt goes to Google. Send only the files that the task needs.
 
 Sandbox Python environment (`pydantic-monty`):
 1. Use `await asyncio.gather(...)` for parallel multi-app calls, chain/filter results in Python, and `print(...)` only the distilled final output (capped at 64 KiB).
 2. Supported built-in stdlib modules include `asyncio` (`gather`, `sleep`), `pathlib`, `json`, `re`, `csv`, `collections`, `dataclasses`, `itertools`, `functools`, `math`. `ast`, `difflib`, `textwrap`, `asyncio.create_task`, and `asyncio.wait` are not available.
 3. Unsupported inside piped scripts: third-party imports, network calls, `os.environ` access, `.env` access, `getattr`, `asyncio.gather(..., return_exceptions=True)`, `async for`, `async with`, and async comprehensions.
-4. Each script has 100 suspensions. An awaited `ask()` costs one, or two inside `asyncio.gather`, and each file read costs one. Make at most 45 parallel `ask()` calls per script, or split the work across runs. Past the limit, the script fails and all its replies are lost.
+4. Each script has 100 suspensions. An awaited `ask()` costs one, or two inside `asyncio.gather`, and each file operation costs one, also `is_dir()`, `stat()` and `iterdir()`. One `rglob()` call lists a whole folder tree for one. Make at most 45 parallel `ask()` calls per script, or split the work across runs. Past the limit, the script fails and all its replies are lost.
 5. One failed or timed-out `ask()` inside a plain `asyncio.gather` ends the script and drops the other replies. To keep partial results, and to pick apps by name, use this pattern:
 
    ```python

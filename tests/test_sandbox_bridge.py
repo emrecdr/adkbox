@@ -29,6 +29,7 @@ from adk_apps.reviewer.agent import build_app as build_reviewer_app
 from agent_bridge.adk_adapter import AdkRunnerGateway, discover_adk_apps
 from agent_bridge.domain import (
     AppName,
+    ExecutionOutcome,
     ExitStatus,
     HostCallPolicy,
     MountConfigurationError,
@@ -991,6 +992,28 @@ async def test_suspension_limit_error_includes_hint() -> None:
     assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
     assert "suspension limit" in outcome.stderr
     assert "Hint:" in outcome.stderr
+
+
+async def test_each_file_operation_costs_a_suspension_but_one_rglob_lists_a_whole_tree(
+    tmp_path: Path,
+) -> None:
+    file_count = SandboxQuota().max_suspensions + 1
+    for i in range(file_count):
+        (tmp_path / f"m{i}.py").write_text("", encoding="utf-8")
+    script = (
+        "from pathlib import Path\nroot = Path('/shop')\nassert root.is_dir()\n"
+        "files = list(root.rglob('*.py'))\nprint(len(files))\n"
+    )
+
+    async def run(code: str) -> ExecutionOutcome:
+        mounts = (ReadOnlyMount(host_dir=tmp_path, virtual_path="/shop"),)
+        return await run_script(code, mounts=mounts, gateway=FakeAgentGateway())
+
+    listed = await run(script)
+    assert listed.stdout == f"{file_count}\n", listed.stderr
+    checked = await run(f"{script}for file in files:\n    file.is_file()\n")
+    assert "suspension limit" in checked.stderr
+    assert "one rglob() call lists a whole folder tree" in checked.stderr
 
 
 async def test_documented_number_of_parallel_calls_fits_in_the_suspension_limit() -> None:

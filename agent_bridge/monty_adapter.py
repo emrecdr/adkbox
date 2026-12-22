@@ -40,7 +40,9 @@ _RUNTIME_HINTS: tuple[tuple[str, str], ...] = (
     (
         "RuntimeError: suspension limit",
         "An awaited ask() call costs one suspension, or two inside asyncio.gather. "
-        "Each file read costs one. Make fewer calls or split the work across runs.",
+        "Each file operation costs one, also is_dir() or stat(), but "
+        "one rglob() call lists a whole folder tree. "
+        "Make fewer calls or split the work across runs.",
     ),
     (
         "TimeoutError: feed time limit",
