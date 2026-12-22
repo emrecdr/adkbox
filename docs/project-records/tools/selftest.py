@@ -74,7 +74,8 @@ class DocsTest(unittest.TestCase):
     def write(self, path, text):
         file = self.root / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text, encoding="utf-8")
+        # Exact bytes: Windows would turn each line end into two characters.
+        file.write_bytes(text.encode("utf-8"))
 
     def edit(self, path, old, new):
         text = (self.root / path).read_text(encoding="utf-8")
@@ -238,6 +239,15 @@ class DocsTest(unittest.TestCase):
             (self.root / path).write_bytes((self.root / path).read_bytes().replace(b"\n", b"\r\n"))
         self.assertCheck(0, "passed")
         self.assertIn("DynamoDB", self.docs("for", "src/orders/api.py")[1])
+
+    def test_commit_hook_keeps_its_line_endings_on_windows(self):
+        hook = HOME + "/tools/pre-commit"
+        self.write(HOME + "/.gitattributes", (SOURCE.parent / ".gitattributes").read_text(encoding="utf-8"))
+        self.write(hook, (SOURCE / "pre-commit").read_text(encoding="utf-8"))
+        self.commit("add the hook")
+        (self.root / hook).unlink()
+        self.git("-c", "core.autocrlf=true", "checkout", "--", hook)
+        self.assertNotIn(b"\r", (self.root / hook).read_bytes())
 
     def test_review_date_must_be_a_date(self):
         path = self.docs("new", "lesson", "cache-trap")[1].strip()

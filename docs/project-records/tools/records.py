@@ -539,8 +539,8 @@ def new(kind, slug):
     text = (TOOLS / "templates" / (kind + ".md")).read_text(encoding="utf-8")
     review = today + datetime.timedelta(days=LESSON_REVIEW_DAYS)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text.replace("{{date}}", today.isoformat()).replace("{{revisit_by}}", review.isoformat()),
-                      encoding="utf-8")
+    text = text.replace("{{date}}", today.isoformat()).replace("{{revisit_by}}", review.isoformat())
+    target.write_bytes(text.encode("utf-8"))
     print(target.relative_to(ROOT).as_posix())
     return 0
 
