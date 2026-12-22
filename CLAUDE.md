@@ -60,8 +60,8 @@ DI container, no nested DDD package trees, no Docker.
    before `.env` loads or any ADK runner starts.
 3. An injected `gateway` (tests) is used as-is, and `.env` is never read. Otherwise the root
    loads `.env`, parses `HostCallPolicy` from `ADK_MAX_CONCURRENCY` / `ADK_CALL_TIMEOUT_SECS`
-   and the script wall-clock limit from `ADK_SCRIPT_TIMEOUT_SECS`, calls
-   `adk_adapter.discover_adk_apps()`, and opens `AdkRunnerGateway` (one `InMemoryRunner` per app).
+   and the script wall-clock limit from `ADK_SCRIPT_TIMEOUT_SECS`, adds the mounts from
+   `ADKBOX_EXTRA_MOUNTS` and validates all mounts again, calls `adk_adapter.discover_adk_apps()`, and opens `AdkRunnerGateway` (one `InMemoryRunner` per app).
 4. `monty_adapter.MontySandboxAdapter` turns the gateway into a virtual `adk` module: one
    submodule per app, each with an `ask` function and a generated `.pyi` stub. `pydantic-monty`
    type-checks the script with `ty` against these stubs, then runs it within `SandboxQuota`
@@ -156,7 +156,8 @@ All project tests are in `tests/test_sandbox_bridge.py`. The records checker has
   `docs/project-records/`, which Ruff skips.
 - To add or rename an app, add its `ask` signature to `AGENTS.md`. Check standalone discovery with
   `.venv/bin/python -c 'from google.adk.cli.utils.agent_loader import AgentLoader; print(AgentLoader("adk_apps").list_agents())'`.
-- To add a mount, append a disjoint `(host_dir, "/virtual_path")` pair to
-  `DEFAULT_READ_ONLY_MOUNTS`. `validate_disjoint_mounts` rejects the repo root and its ancestors,
+- To read another project, the user sets `ADKBOX_EXTRA_MOUNTS` in `.env`. To add a mount for everybody,
+  append a disjoint `(host_dir, "/virtual_path")` pair to `DEFAULT_READ_ONLY_MOUNTS`. For both,
+  `validate_disjoint_mounts` rejects the repo root and its ancestors,
   overlapping mounts, and directories that contain a `.env` or `.env.*` file at any depth
   (templates such as `.env.example` are allowed).

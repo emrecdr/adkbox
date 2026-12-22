@@ -20,5 +20,5 @@ AST tests in [tests/test_sandbox_bridge.py](../../tests/test_sandbox_bridge.py) 
 
 - **Keep modules flat:** Do not introduce nested `domain/entities/`, `application/commands/handlers/`, DI containers, or redundant DTO mapper layers.
 - **Cross-platform paths:** Anchor host filesystem paths to `Path(__file__).resolve().parent.parent` (never `Path.cwd()`), specify `encoding="utf-8"` explicitly, and avoid default `mkdir()` disk mutations.
-- **Mount confinement:** Only expose disjoint, normalized, non-root read-only directories (default: `src` -> `/src`). Never mount the repository root (`.`) or any directory containing a `.env` or `.env.*` file at any depth (`validate_disjoint_mounts` enforces this; `.env.example`-style templates are allowed).
+- **Mount confinement:** Only expose disjoint, normalized, non-root read-only directories (default: `src` -> `/src`; the user adds more with `ADKBOX_EXTRA_MOUNTS`). The user chooses the folders: never let a script or a command option choose one. Never mount the repository root (`.`) or any directory containing a `.env` or `.env.*` file at any depth (`validate_disjoint_mounts` enforces this; `.env.example`-style templates are allowed).
 - **Python compatibility:** Target Python `>=3.12` (`ruff` and `pyrefly` enforce `3.12` compatibility, max line length `100`).

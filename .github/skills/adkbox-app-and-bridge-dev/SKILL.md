@@ -109,7 +109,7 @@ Respect these import boundaries (AST tests verify the forbidden imports):
 | `agent_bridge/run_adk_sandbox.py` | All bridge modules + `python-dotenv` + `os` + `sys` (pure composition root) |
 | `src/{domain,ports,service,adapters}.py` | Strictly inward: `domain` <- `ports` <- `service` / `adapters` |
 
-**Adding a read-only mount:** Append a disjoint `(relative_host_dir, "/virtual_posix_path")` tuple to `DEFAULT_READ_ONLY_MOUNTS` in `agent_bridge/run_adk_sandbox.py`. Never mount `.`. `validate_disjoint_mounts` refuses any directory with a `.env` or `.env.*` file at any depth (templates such as `.env.example` are allowed).
+**Adding a read-only mount:** A user adds folders of other projects with `ADKBOX_EXTRA_MOUNTS` in `.env`; this needs no code. For a folder of this repository, append a disjoint `(relative_host_dir, "/virtual_posix_path")` tuple to `DEFAULT_READ_ONLY_MOUNTS` in `agent_bridge/run_adk_sandbox.py`. Never mount `.`. `validate_disjoint_mounts` refuses any directory with a `.env` or `.env.*` file at any depth (templates such as `.env.example` are allowed).
 
 ## Workflow C — Quality Gates, Smoke Checks & Doc Consistency
 

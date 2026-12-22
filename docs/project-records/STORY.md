@@ -19,3 +19,10 @@ Format:
 - What happened: a second validation removed the wrong claims. The planned fixes and CI for macOS, Windows and Linux were added. Then the main use became clear: GitHub Copilot on Windows. Script files, text encoding and certificates got attention for that reason. The simplify pass and the code review found nine more problems, and all were fixed.
 - What changed our mind: the shared `adk_core/` package lost its reasons, see decision `2026-12-22-no-shared-app-package`. Wrong claims had almost led to it, see lesson `2026-12-22-prove-sdk-claims`. A certificate fix was removed again: the Gemini client already uses the certificates of the system.
 - Where we stand now: a last simplify pass and code review are done, and the quality gates pass locally. CI has not run yet.
+
+## 2026-12-22: first phase on GitHub (1a0f996)
+- Where we stood: all gates passed on one Mac. Nothing had run on Windows.
+- What we set out to do: publish to a private repository, prove Windows and macOS in CI, and add these project records.
+- What happened: CI passed on Windows, Linux and macOS. It found a self-test that failed only on Windows. An unstable test showed a real bug: a model call could start after the script had ended. GitHub often had no free Mac, so some runs show a cancelled macOS job.
+- What changed our mind: the apps could review only the sample code. The user can now add folders of other projects, see decision `2026-12-22-read-other-projects-through-a-setting`.
+- Where we stand now: no real Gemini answer and no real Copilot session on Windows is proven yet. Left for later: sessions that survive a run, an allowlist of apps, and a short console command. Details: `_docs/adkbox_audit_and_roadmap.md` in commit `5ff014f`.

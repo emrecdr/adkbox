@@ -762,6 +762,73 @@ async def test_nested_secret_env_file_blocks_mount_but_env_templates_do_not(
     assert ".env.local" in with_secret.stderr
 
 
+async def test_extra_mounts_setting_lets_a_script_read_other_projects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_root = tmp_path / "repo"
+    (repo_root / "src").mkdir(parents=True)
+    for name in ("shop", "api"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "app.py").write_text(f"{name} code", encoding="utf-8")
+    monkeypatch.setenv(
+        "ADKBOX_EXTRA_MOUNTS", f"/shop={tmp_path / 'shop'}; /api = {tmp_path / 'api'};"
+    )
+
+    outcome = await run_script(
+        "from pathlib import Path\n"
+        "for name in ('shop', 'api'):\n"
+        "    print(Path(f'/{name}/app.py').read_text())\n",
+        repo_root=repo_root,
+    )
+    assert outcome.exit_code == ExitStatus.OK, outcome.stderr
+    assert outcome.stdout == "shop code\napi code\n"
+
+
+# Guards RULE-003 in docs/project-records/HARD_RULES.md.
+async def test_extra_mounts_setting_refuses_a_folder_with_a_secret_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_root = tmp_path / "repo"
+    (repo_root / "src").mkdir(parents=True)
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "shop" / ".env").write_text("API_KEY=REAL_SECRET\n", encoding="utf-8")
+    monkeypatch.setenv("ADKBOX_EXTRA_MOUNTS", f"/shop={tmp_path / 'shop'}")
+
+    outcome = await run_script("print('nope')", repo_root=repo_root)
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "[Mount Error] Refusing to mount" in outcome.stderr
+    assert outcome.stdout == ""
+
+
+@pytest.mark.parametrize("value", ["/shop", "/shop=", "/shop=relative/folder", "shop={absolute}"])
+async def test_malformed_extra_mounts_setting_shows_the_correct_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    (tmp_path / "src").mkdir()
+    monkeypatch.setenv("ADKBOX_EXTRA_MOUNTS", value.format(absolute=tmp_path))
+    outcome = await run_script("print('nope')", repo_root=tmp_path)
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "[Configuration Error] ADKBOX_EXTRA_MOUNTS" in outcome.stderr
+    assert "/NAME=ABSOLUTE_FOLDER" in outcome.stderr
+
+
+async def test_reading_outside_the_mounts_names_the_folders_a_script_can_read(
+    tmp_path: Path,
+) -> None:
+    mounts = []
+    for name in ("src", "shop"):
+        (tmp_path / name).mkdir()
+        mounts.append(ReadOnlyMount(host_dir=tmp_path / name, virtual_path=f"/{name}"))
+    outcome = await run_script(
+        "from pathlib import Path\nPath('/other/app.py').read_text()",
+        repo_root=tmp_path,
+        mounts=tuple(mounts),
+        gateway=FakeAgentGateway(),
+    )
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "Hint: A script can read only these folders: /src, /shop." in outcome.stderr
+
+
 async def test_wall_clock_limit_stops_slow_script_and_keeps_earlier_output() -> None:
     started = asyncio.get_running_loop().time()
     outcome = await run_script(
@@ -1206,7 +1273,7 @@ def test_documented_powershell_pipes_keep_non_ascii_text() -> None:
     docs = [
         *REPO_ROOT.glob("*.md"),
         *_GITHUB_DIR.rglob("*.md"),
-        REPO_ROOT / "_docs" / "adkbox_spec.md",
+        *(REPO_ROOT / "docs").rglob("*.md"),
         BRIDGE_DIR / "run_adk_sandbox.py",
     ]
     pipes = 0

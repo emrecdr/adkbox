@@ -22,6 +22,7 @@ from pydantic_monty import (
 from agent_bridge.domain import (
     ExecutionOutcome,
     ExitStatus,
+    ReadOnlyMount,
     SandboxQuota,
     SandboxRequest,
 )
@@ -92,7 +93,10 @@ def _keep_head_and_tail(text: str) -> str:
     )
 
 
-def _runtime_hint(message: str) -> str | None:
+def _runtime_hint(message: str, mounts: tuple[ReadOnlyMount, ...]) -> str | None:
+    if message.startswith("PermissionError: Permission denied"):
+        folders = ", ".join(mount.virtual_path for mount in mounts) or "none"
+        return f"A script can read only these folders: {folders}."
     for marker, hint in _RUNTIME_HINTS:
         if message.startswith(marker):
             return hint
@@ -215,7 +219,10 @@ class MontySandboxAdapter:
                             shorten_stdout=True,
                         )
                     return _failure_outcome(
-                        collector, "Sandbox Runtime Error", exc, hint=_runtime_hint(message)
+                        collector,
+                        "Sandbox Runtime Error",
+                        exc,
+                        hint=_runtime_hint(message, request.mounts),
                     )
                 except MontyError as exc:
                     return _failure_outcome(collector, "Sandbox Error", exc)

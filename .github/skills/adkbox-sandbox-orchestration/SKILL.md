@@ -45,6 +45,8 @@ Always invoke the `.venv` Python interpreter directly (outer IDE/CLI sandboxes b
 - `from adk import reviewer, architect` (plus any additional valid app package discovered under `adk_apps/`).
 - `await <app>.ask(prompt: str, session_id: str | None = None) -> str` — type-checked with `ty` before execution.
 - Read-only `/src` mount: always use POSIX paths (`Path("/src/...")`), even on Windows.
+- Other projects: the user can add folders with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example `/shop=C:\work\shop\src`. Read them as `Path("/shop/...")`. Do not change this setting yourself: ask the user.
+- The text of each `ask()` prompt goes to Google. Send only the files that the task needs.
 - `session_id` is ephemeral and scoped to a single script execution; keep follow-up turns in the same script.
 
 ## 3. Proven Orchestration Recipes
@@ -148,6 +150,7 @@ print(f"## Reviewer\n{review}\n\n## Architect\n{design}")
 | `2` (`[Mount Error]` / `[Configuration Error]`) | Invalid mount, forbidden root/ancestor or `.env` dir, malformed env var, or a `.env` that is not UTF-8. Stop and inform the user. |
 | `2` (`Pass Python code via stdin.` / `No script on stdin`) | The runner got no script. Pipe one in as shown in section 1. |
 | `1` (`[Sandbox Runtime Error]`) | The script or an `ask()` call failed. Read the error text; the rows below cover common causes. |
+| `1` (`Permission denied: '/...'`) | The path is outside the readable folders. Use a folder from the `Hint:` line, or ask the user to add one with `ADKBOX_EXTRA_MOUNTS`. |
 | `1` (`timed out after ...s`) | One `ask()` call passed its time limit. Ask for a shorter answer, or wrap calls as in Recipe E. |
 | `1` (`suspension limit 100 exceeded`) | Too many `ask()` calls or file reads; all replies are lost. Make at most 45 parallel calls or split the work across runs. |
 | `1` (`[Sandbox Error]`) | The sandbox did not start, for example because antivirus software blocks it. Do not change the script. Tell the user. |

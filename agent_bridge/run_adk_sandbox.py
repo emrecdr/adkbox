@@ -146,6 +146,22 @@ def _load_quota_from_env() -> SandboxQuota:
     )
 
 
+def _load_extra_mounts_from_env() -> tuple[ReadOnlyMount, ...]:
+    """Read the folders of other projects that the user makes readable, as `/NAME=FOLDER` pairs."""
+    mounts: list[ReadOnlyMount] = []
+    for entry in os.getenv("ADKBOX_EXTRA_MOUNTS", "").split(";"):
+        if not entry.strip():
+            continue
+        virtual_path, _, folder = (part.strip() for part in entry.partition("="))
+        if not virtual_path.startswith("/") or not Path(folder).is_absolute():
+            raise ValueError(
+                f"ADKBOX_EXTRA_MOUNTS must hold /NAME=ABSOLUTE_FOLDER pairs with `;` between them, "
+                f"not '{entry.strip()}'."
+            )
+        mounts.append(ReadOnlyMount(host_dir=Path(folder), virtual_path=virtual_path))
+    return tuple(mounts)
+
+
 def _collect_redact_secrets() -> tuple[str, ...]:
     return tuple(os.getenv(name, "").strip() for name in _API_KEY_NAMES)
 
@@ -209,11 +225,15 @@ async def run_script(
         policy = _load_host_policy_from_env()
         if quota is None:
             request = replace(request, quota=_load_quota_from_env())
+        if mounts is None:
+            request = replace(request, mounts=request.mounts + _load_extra_mounts_from_env())
     except ValueError as exc:
         return ExecutionOutcome(
             exit_code=ExitStatus.VALIDATION_ERROR,
             stderr=f"[Configuration Error] {exc}\n",
         )
+    if (error := validate_sandbox_request(request)) is not None:
+        return error
 
     discovery = discover_adk_apps(repo_root / "adk_apps")
     redact_secrets = _collect_redact_secrets()

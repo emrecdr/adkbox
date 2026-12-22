@@ -13,6 +13,8 @@ Available pre-registered virtual modules (type-checked with `ty` before executio
 
 Mounted files:
 - Repository `src/` is mounted read-only at POSIX path `/src` (always use `pathlib.Path("/src/...")`, even on Windows).
+- The user can add source folders of other projects with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example as `/shop`. When a path is wrong, the `Hint:` line names the folders that a script can read. Do not change this setting yourself: ask the user.
+- The text of each `ask()` prompt goes to Google. Send only the files that the task needs.
 
 Sandbox Python environment (`pydantic-monty`):
 1. Use `await asyncio.gather(...)` for parallel multi-app calls, chain/filter results in Python, and `print(...)` only the distilled final output (capped at 64 KiB).
@@ -55,7 +57,7 @@ Architecture & Dependency Rules (Pragmatic Hexagonal / Clean / Tactical DDD):
 
 ## Project records
 
-The records under `docs/project-records/` say why this project is the way it is. `_docs/` holds temporary files from the first development phase: do not update them.
+The records under `docs/project-records/` say why this project is the way it is.
 
 Before you plan or change code:
 - Read `docs/project-records/HARD_RULES.md`. Stop and ask when the task conflicts with a hard rule or an accepted decision.

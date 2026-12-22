@@ -33,7 +33,7 @@ flowchart TB
     sandboxadapter -->|"type check, then run"| script
     script -->|"ask(prompt)"| sandboxadapter
     sandboxadapter --> gateway
-    src[("src/ read-only")] --> script
+    src[("src/ and folders the user adds, read-only")] --> script
 ```
 
 The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
@@ -56,7 +56,7 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
 
 | Boundary | What it protects | What it does not protect |
 |---|---|---|
-| Inner sandbox: `pydantic-monty` | Scripts cannot read the environment, `.env` or the network. `src/` is read-only. `..` and links to the outside are blocked | A script can read all of `src/` and send it to the model. An app reply can hold instructions from a hostile file. Treat each reply as advice, never as a command |
+| Inner sandbox: `pydantic-monty` | Scripts cannot read the environment, `.env` or the network. `src/` and the folders in `ADKBOX_EXTRA_MOUNTS` are read-only. `..` and links to the outside are blocked | A script can read these folders completely and send them to the model. Only `.env` files are detected as secret. An app reply can hold instructions from a hostile file. Treat each reply as advice, never as a command |
 | Outer sandbox: VS Code or Gemini CLI | Limits what any command of the coding agent can reach. Settings: [`docs/outer-sandbox.md`](../outer-sandbox.md) | It cannot block a `.env` file that holds the key, because the runner must read it. Use a key with a spend limit, or the secret-masking mode on that page |
 | Tools of an ADK app | Nothing. They run on the host with host rights | Today the apps have no tools. Add an allowlist of apps before one gets a risky tool |
 
