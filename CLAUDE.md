@@ -147,8 +147,8 @@ All project tests are in `tests/test_sandbox_bridge.py`. The records checker has
   Update it when the architecture, security model, or sandbox limits change.
 - When an error header, limit, or setting changes, update `AGENTS.md`, `README.md`, this file, and
   `.github/skills/adkbox-sandbox-orchestration/SKILL.md` together.
-- `.github/skills/` holds the ADK Box workflows for Copilot. `.agents/skills/` holds the project-records
-  skills for all agents; `.claude/skills` links to it. Copilot sessions do not run prompt files, and they
+- `.github/skills/` holds the ADK Box workflows and the project-records skills. `AGENTS.md` gives the path
+  to agents that do not list them. Copilot sessions do not run prompt files, and they
   do not support `handoffs` or `argument-hint` in agent files.
 - `ruff format --check` also checks Python code blocks inside Markdown files, except in
   `docs/project-records/`, which Ruff skips.

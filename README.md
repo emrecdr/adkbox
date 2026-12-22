@@ -213,7 +213,7 @@ This repository ships ready-to-use VS Code GitHub Copilot customizations for bot
 * **On-Demand Skills (loaded automatically or via `/<skill-name>`):**
   * [`adkbox-sandbox-orchestration`](./.github/skills/adkbox-sandbox-orchestration/SKILL.md) — Sandbox script recipes, `pydantic-monty` rules, exit-code recovery, and untrusted-output safety.
   * [`adkbox-app-and-bridge-dev`](./.github/skills/adkbox-app-and-bridge-dev/SKILL.md) — App scaffolding templates, flat Hexagonal import rules, mount safety, and verification workflows.
-* **Project-Records Skills (`.agents/skills/`):** `record-decision`, `record-problem`, and `audit-records` write and check the files in [`docs/project-records/`](./docs/project-records/README.md).
+* **Project-Records Skills (`.github/skills/`):** `record-decision`, `record-problem`, and `audit-records` write and check the files in [`docs/project-records/`](./docs/project-records/README.md).
 * **Always-On & Path-Scoped Instructions:**
   * [`.github/copilot-instructions.md`](./.github/copilot-instructions.md) — Repo-wide baseline linking canonical `AGENTS.md`.
   * `.github/instructions/*.instructions.md` — Auto-applied rules scoped to `adk_apps/**`, `agent_bridge/**`, `src/**`, `tests/**`, `docs/**`, and `_docs/**`.
@@ -307,8 +307,7 @@ The codebase applies a **lean, flat blend of Hexagonal (Ports & Adapters), Clean
 │   ├── hooks/                      # Shows the project records to Copilot while it works
 │   ├── pull_request_template.md    # Asks for the decisions in a change
 │   └── workflows/                  # CI on macOS, Windows & Linux; records check; setup for Copilot's cloud agent
-├── .agents/skills/                 # Project-records skills for all agents
-├── .claude/                        # Claude Code hooks, and a link to .agents/skills
+├── .claude/                        # Claude Code hooks
 ├── AGENTS.md                       # Canonical Sandbox Mode & architecture rules (Copilot & Gemini)
 ├── CLAUDE.md                       # Claude Code guidance: commands, run flow, test & sync rules
 ├── GEMINI.md                       # Imports @./AGENTS.md for zero-drift Gemini support

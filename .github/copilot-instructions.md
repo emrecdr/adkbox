@@ -22,7 +22,7 @@ Canonical cross-agent instructions live in [AGENTS.md](../AGENTS.md). Treat it a
 - **Custom Agents:** `adkbox-runner` (read-only Sandbox Mode orchestration) and `adkbox-developer` (full development, scaffolding, and verification).
 - **Skills you start with a slash command:** `/adkbox-review`, `/adkbox-new-app`, and `/adkbox-verify`.
 - **Skills loaded on demand:** `adkbox-sandbox-orchestration` and `adkbox-app-and-bridge-dev`.
-- **Skills for project records (`.agents/skills/`):** `record-decision`, `record-problem`, and `audit-records`.
+- **Skills for project records (`.github/skills/`):** `record-decision`, `record-problem`, and `audit-records`.
 - **No prompt files:** Copilot sessions do not run `.github/prompts/`. Add a skill instead.
 
 ## Project Records
