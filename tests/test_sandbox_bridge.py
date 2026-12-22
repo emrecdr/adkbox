@@ -1,0 +1,1230 @@
+from __future__ import annotations
+
+import ast
+import asyncio
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import AsyncGenerator, Iterator
+from decimal import Decimal
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+import yaml
+from google.adk.apps import App
+from google.adk.models import BaseLlm, Gemini, LlmCapabilities, LlmRequest, LlmResponse
+from google.adk.plugins.base_plugin import BasePlugin
+from google.genai import types
+
+from adk_apps.architect import agent as architect_agent
+from adk_apps.architect.agent import build_app as build_architect_app
+from adk_apps.reviewer import agent as reviewer_agent
+from adk_apps.reviewer.agent import build_app as build_reviewer_app
+from agent_bridge.adk_adapter import AdkRunnerGateway, discover_adk_apps
+from agent_bridge.domain import (
+    AppName,
+    ExitStatus,
+    HostCallPolicy,
+    MountConfigurationError,
+    ReadOnlyMount,
+    SandboxQuota,
+    validate_disjoint_mounts,
+)
+from agent_bridge.run_adk_sandbox import (
+    ADK_APPS_DIR,
+    REPO_ROOT,
+    ScriptInputError,
+    configure_sdk_logging,
+    read_script,
+    run_script,
+)
+from src.adapters import InMemoryInvoiceRepository
+from src.domain import Invoice, InvoiceLine, Money
+from src.service import SplitInvoiceUseCase
+
+BRIDGE_DIR = REPO_ROOT / "agent_bridge"
+SRC_DIR = REPO_ROOT / "src"
+
+
+class FakeAgentGateway:
+    """Deterministic in-memory `AgentGatewayPort` fake requiring zero monkeypatching."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str | None]] = []
+        self._names = (AppName("architect"), AppName("reviewer"))
+
+    @property
+    def app_names(self) -> tuple[AppName, ...]:
+        return self._names
+
+    async def ask(
+        self,
+        app_name: AppName,
+        prompt: str,
+        session_id: str | None = None,
+    ) -> str:
+        self.calls.append((app_name.value, prompt, session_id))
+        if app_name.value == "reviewer":
+            return "ZeroDivisionError when participants <= 0"
+        if "READY" in prompt:
+            return "READY"
+        return "Enforce positive participant count via a domain Value Object."
+
+
+class SlowFakeAgentGateway(FakeAgentGateway):
+    """`FakeAgentGateway` whose replies take `delay_secs`, for wall-clock limit tests."""
+
+    def __init__(self, delay_secs: float) -> None:
+        super().__init__()
+        self._delay_secs = delay_secs
+
+    async def ask(
+        self,
+        app_name: AppName,
+        prompt: str,
+        session_id: str | None = None,
+    ) -> str:
+        await asyncio.sleep(self._delay_secs)
+        return await super().ask(app_name, prompt, session_id)
+
+
+class FailingFakeAgentGateway(FakeAgentGateway):
+    """`FakeAgentGateway` whose calls all fail with `message`."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self._message = message
+
+    async def ask(
+        self,
+        app_name: AppName,
+        prompt: str,
+        session_id: str | None = None,
+    ) -> str:
+        raise RuntimeError(self._message)
+
+
+class SlowClosePlugin(BasePlugin):
+    """Plugin that needs time to shut down, like an app with a remote toolset."""
+
+    async def close(self) -> None:
+        await asyncio.sleep(0.5)
+
+
+class DeterministicFakeLlm(BaseLlm):
+    """Offline `BaseLlm` stub for verifying `AdkRunnerGateway` behavior without network calls."""
+
+    delay_secs: float = 0.0
+    error_code: str | None = None
+    error_message: str | None = None
+    finish_reason: types.FinishReason | None = None
+    thought_only: bool = False
+    reply_text: str | None = None
+    history_lengths: tuple[int, ...] = ()
+
+    @property
+    def capabilities(self) -> LlmCapabilities:
+        return LlmCapabilities(output_schema_and_tools=False)
+
+    async def generate_content_async(
+        self,
+        llm_request: LlmRequest,
+        stream: bool = False,
+    ) -> AsyncGenerator[LlmResponse, None]:
+        del stream
+        self.history_lengths += (len(llm_request.contents),)
+        if self.delay_secs > 0:
+            await asyncio.sleep(self.delay_secs)
+        if self.error_code:
+            yield LlmResponse(
+                error_code=self.error_code,
+                error_message=self.error_message,
+            )
+            return
+
+        user_turns = [
+            " ".join(p.text for p in content.parts if p.text)
+            for content in llm_request.contents
+            if content.role == "user" and content.parts
+        ]
+        reply = f"turns={len(user_turns)} last={user_turns[-1] if user_turns else ''}"
+        if self.reply_text is not None:
+            reply = self.reply_text
+        parts = [types.Part(text="hidden reasoning", thought=True)]
+        if not self.thought_only:
+            parts.append(types.Part(text=reply))
+        yield LlmResponse(
+            content=types.Content(role="model", parts=parts),
+            finish_reason=self.finish_reason,
+            turn_complete=True,
+        )
+
+
+def _imported_targets(py_file: Path, package_name: str) -> set[str]:
+    """Return all top-level and intra-package module names imported by `py_file`."""
+    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    targets: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                targets.add(alias.name)
+                targets.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                if node.module:
+                    targets.add(f"{package_name}.{node.module}")
+                else:
+                    for alias in node.names:
+                        targets.add(f"{package_name}.{alias.name}")
+            elif node.module:
+                targets.add(node.module)
+                targets.add(node.module.split(".")[0])
+                if node.module == package_name:
+                    for alias in node.names:
+                        targets.add(f"{package_name}.{alias.name}")
+    return targets
+
+
+def test_adk_apps_bounded_context_has_zero_bridge_src_or_monty_imports() -> None:
+    forbidden = {"agent_bridge", "pydantic_monty", "src"}
+    py_files = list(ADK_APPS_DIR.rglob("*.py"))
+    assert py_files, "Expected standalone ADK app files under adk_apps/"
+
+    for py_file in py_files:
+        imports = _imported_targets(py_file, "adk_apps")
+        leaked = imports & forbidden
+        assert not leaked, f"{py_file} violated bounded-context isolation: {sorted(leaked)}"
+
+
+def test_agent_bridge_follows_inward_hexagonal_dependency_rule() -> None:
+    outer_sdks = {"google", "pydantic_monty", "dotenv", "os"}
+
+    for core_mod in ("domain.py", "ports.py", "application.py"):
+        imports = _imported_targets(BRIDGE_DIR / core_mod, "agent_bridge")
+        assert not (imports & outer_sdks), (
+            f"{core_mod} must not import SDKs or os: {imports & outer_sdks}"
+        )
+        forbidden_adapters = {
+            "agent_bridge.adk_adapter",
+            "agent_bridge.monty_adapter",
+            "agent_bridge.run_adk_sandbox",
+        }
+        assert not (imports & forbidden_adapters), f"{core_mod} imported outer adapter: {imports}"
+
+    adk_imports = _imported_targets(BRIDGE_DIR / "adk_adapter.py", "agent_bridge")
+    assert "os" not in adk_imports
+    assert "dotenv" not in adk_imports
+    assert "pydantic_monty" not in adk_imports
+    assert "agent_bridge.monty_adapter" not in adk_imports
+    assert "agent_bridge.run_adk_sandbox" not in adk_imports
+
+    monty_imports = _imported_targets(BRIDGE_DIR / "monty_adapter.py", "agent_bridge")
+    assert "os" not in monty_imports
+    assert "dotenv" not in monty_imports
+    assert "google" not in monty_imports
+    assert "agent_bridge.adk_adapter" not in monty_imports
+    assert "agent_bridge.run_adk_sandbox" not in monty_imports
+
+
+def test_src_reference_slice_follows_inward_hexagonal_dependency_rule() -> None:
+    domain_imports = _imported_targets(SRC_DIR / "domain.py", "src")
+    assert not (domain_imports & {"src.ports", "src.service", "src.adapters"})
+
+    ports_imports = _imported_targets(SRC_DIR / "ports.py", "src")
+    assert not (ports_imports & {"src.service", "src.adapters"})
+
+    service_imports = _imported_targets(SRC_DIR / "service.py", "src")
+    assert "src.adapters" not in service_imports
+
+    adapter_imports = _imported_targets(SRC_DIR / "adapters.py", "src")
+    assert "src.service" not in adapter_imports
+
+
+def test_src_reference_billing_slice_behavior() -> None:
+    invoice = Invoice(
+        invoice_id="INV-100",
+        lines=(
+            InvoiceLine("Architecture Workshop", Money(Decimal("150.00"), "USD"), quantity=2),
+            InvoiceLine("Code Audit", Money(Decimal("90.00"), "USD"), quantity=1),
+        ),
+    )
+    repo = InMemoryInvoiceRepository((invoice,))
+    use_case = SplitInvoiceUseCase(repository=repo)
+
+    share = use_case.split_equally("INV-100", participants=3)
+    assert share == Money(Decimal("130.00"), "USD")
+
+
+def test_domain_value_objects_enforce_invariants(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Invalid ADK app name"):
+        AppName("bad-hyphen")
+    with pytest.raises(ValueError, match="Invalid ADK app name"):
+        AppName("user")
+    with pytest.raises(ValueError, match="Invalid ADK app name"):
+        AppName("async")
+    with pytest.raises(ValueError, match="non-root absolute POSIX path"):
+        ReadOnlyMount(host_dir=tmp_path, virtual_path="relative/path")
+    with pytest.raises(ValueError, match="non-root absolute POSIX path"):
+        ReadOnlyMount(host_dir=tmp_path, virtual_path="//double")
+    with pytest.raises(ValueError, match=r"without '\.' or '\.\.' segments"):
+        ReadOnlyMount(host_dir=tmp_path, virtual_path="/src/..")
+    with pytest.raises(ValueError, match="positive finite"):
+        SandboxQuota(max_memory_bytes=0)
+    with pytest.raises(ValueError, match="positive finite"):
+        SandboxQuota(max_wall_duration_secs=float("inf"))
+    with pytest.raises(ValueError, match="finite timeout"):
+        HostCallPolicy(call_timeout_secs=float("nan"))
+    with pytest.raises(ValueError, match="finite Decimal"):
+        Money(Decimal("NaN"), "USD")
+    with pytest.raises(ValueError, match="positive integer"):
+        InvoiceLine("Item", Money(Decimal("10.00"), "USD"), quantity=True)
+
+
+@pytest.mark.parametrize("agent_module", [reviewer_agent, architect_agent])
+@pytest.mark.parametrize("name", ["gemini-3.8-flash", "gemini:gemini-3.8-flash"])
+def test_gemini_model_names_get_bounded_retries(agent_module: ModuleType, name: str) -> None:
+    model = agent_module.resolve_model(name)
+    assert isinstance(model, Gemini)
+    assert model.model == "gemini-3.8-flash"
+    assert model.retry_options is not None
+    assert model.retry_options.attempts == 3
+
+
+@pytest.mark.parametrize("agent_module", [reviewer_agent, architect_agent])
+def test_unknown_model_names_pass_through_unchanged(agent_module: ModuleType) -> None:
+    assert agent_module.resolve_model("unregistered-model") == "unregistered-model"
+
+
+def test_discover_adk_apps_finds_reviewer_and_architect() -> None:
+    discovery = discover_adk_apps(ADK_APPS_DIR)
+    assert {AppName("architect"), AppName("reviewer")}.issubset(discovery.apps.keys())
+    assert all(isinstance(app, App) for app in discovery.apps.values())
+    assert discovery.failures == {}
+
+
+def test_agents_md_lists_exactly_the_discovered_apps() -> None:
+    """Coding agents learn the app names from AGENTS.md, so they must match."""
+    agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    documented = re.findall(r"^- `await (\w+)\.ask\(prompt: str", agents_md, re.M)
+    imported = re.search(r"^- `from adk import ([\w, ]+)`", agents_md, re.M)
+    assert imported is not None
+    discovered = sorted(name.value for name in discover_adk_apps(ADK_APPS_DIR).apps)
+    assert sorted(documented) == discovered
+    assert sorted(imported.group(1).split(", ")) == discovered
+
+
+def _write_minimal_app(apps_dir: Path, name: str, agent_source: str) -> None:
+    package = apps_dir / name
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("from . import agent\n", encoding="utf-8")
+    (package / "agent.py").write_text(agent_source, encoding="utf-8")
+
+
+_HEALTHY_AGENT_SOURCE = """from google.adk.agents import Agent
+from google.adk.apps import App
+
+root_agent = Agent(name="healthy_agent", model="gemini-3.8-flash")
+app = App(name="healthy", root_agent=root_agent)
+"""
+
+
+@pytest.mark.parametrize(
+    ("agent_source", "reason"),
+    [
+        ("import module_that_does_not_exist\n", "module_that_does_not_exist"),
+        ("import sys\nsys.exit('setting missing')\n", "setting missing"),
+        ("rootagent = 'misspelled'\n", "root_agent"),
+    ],
+)
+def test_discover_adk_apps_reports_a_broken_app_and_keeps_the_healthy_one(
+    tmp_path: Path, agent_source: str, reason: str
+) -> None:
+    apps_dir = tmp_path / "apps"
+    _write_minimal_app(apps_dir, "healthy", _HEALTHY_AGENT_SOURCE)
+    _write_minimal_app(apps_dir, "broken", agent_source)
+
+    discovery = discover_adk_apps(apps_dir)
+
+    assert list(discovery.apps) == [AppName("healthy")]
+    assert list(discovery.failures) == ["broken"]
+    assert reason in discovery.failures["broken"]
+
+
+def _copy_real_apps(tmp_path: Path) -> Path:
+    apps_dir = tmp_path / "adk_apps"
+    for name in ("architect", "reviewer"):
+        shutil.copytree(
+            ADK_APPS_DIR / name,
+            apps_dir / name,
+            ignore=shutil.ignore_patterns(".env*", "__pycache__"),
+        )
+    return apps_dir
+
+
+def _discovered_models(apps_dir: Path) -> dict[str, str]:
+    models: dict[str, str] = {}
+    for name, app in discover_adk_apps(apps_dir).apps.items():
+        model = getattr(app.root_agent, "model", None)
+        assert isinstance(model, Gemini), f"{name} has no Gemini retries: {model!r}"
+        models[name.value] = model.model
+    return models
+
+
+def test_app_dotenv_model_applies_only_to_that_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apps_dir = _copy_real_apps(tmp_path)
+    (apps_dir / "architect" / ".env").write_text(
+        "ADK_MODEL=gemini-app-only\nADKBOX_TEST_APP_VALUE=kept\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("ADK_MODEL", "gemini-shared")
+    monkeypatch.setenv("ADKBOX_TEST_APP_VALUE", "placeholder")
+    monkeypatch.delenv("ADKBOX_TEST_APP_VALUE")
+
+    assert _discovered_models(apps_dir) == {
+        "architect": "gemini-app-only",
+        "reviewer": "gemini-shared",
+    }
+    assert os.environ["ADK_MODEL"] == "gemini-shared"
+    assert os.environ["ADKBOX_TEST_APP_VALUE"] == "kept"
+
+
+def test_app_dotenv_model_does_not_leak_when_no_shared_model_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apps_dir = _copy_real_apps(tmp_path)
+    (apps_dir / "architect" / ".env").write_text("ADK_MODEL=gemini-app-only\n", encoding="utf-8")
+    monkeypatch.setenv("ADK_MODEL", "placeholder")
+    monkeypatch.delenv("ADK_MODEL")
+
+    models = _discovered_models(apps_dir)
+
+    assert models["architect"] == "gemini-app-only"
+    assert models["reviewer"] != "gemini-app-only"
+
+
+def test_empty_model_setting_uses_the_default_with_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADK_MODEL", "")
+    assert all(_discovered_models(_copy_real_apps(tmp_path)).values())
+
+
+@pytest.mark.parametrize("apps", ["real", "minimal"])
+async def test_empty_api_key_in_the_shell_does_not_hide_the_key_in_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apps: str
+) -> None:
+    """`real` covers the apps on their own, as under `adk web`; `minimal` covers the runner."""
+    (tmp_path / ".env").write_text("GOOGLE_API_KEY=key-from-dotenv\n", encoding="utf-8")
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
+    if apps == "real":
+        discover_adk_apps(_copy_real_apps(tmp_path))
+    else:
+        (tmp_path / "src").mkdir()
+        _write_minimal_app(tmp_path / "adk_apps", "healthy", _HEALTHY_AGENT_SOURCE)
+        await run_script("print('ok')", repo_root=tmp_path)
+    assert os.environ["GOOGLE_API_KEY"] == "key-from-dotenv"
+
+
+async def test_run_succeeds_and_names_skipped_app_when_another_app_is_broken(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src").mkdir()
+    _write_minimal_app(tmp_path / "adk_apps", "healthy", _HEALTHY_AGENT_SOURCE)
+    _write_minimal_app(tmp_path / "adk_apps", "broken", "raise RuntimeError('half-built')\n")
+
+    outcome = await run_script("print('still works')", repo_root=tmp_path)
+
+    assert outcome.exit_code == ExitStatus.OK
+    assert outcome.stdout == "still works\n"
+    assert "[App Skipped] broken" in outcome.stderr
+
+
+_DUPLICATE_PLUGIN_AGENT_SOURCE = """from google.adk.agents import Agent
+from google.adk.apps import App
+from google.adk.plugins.base_plugin import BasePlugin
+
+root_agent = Agent(name="duplicate_agent", model="gemini-3.8-flash")
+app = App(
+    name="duplicate",
+    root_agent=root_agent,
+    plugins=[BasePlugin(name="TOP_SECRET_VALUE"), BasePlugin(name="TOP_SECRET_VALUE")],
+)
+"""
+
+
+async def test_an_app_whose_runner_cannot_start_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "src").mkdir()
+    _write_minimal_app(tmp_path / "adk_apps", "healthy", _HEALTHY_AGENT_SOURCE)
+    _write_minimal_app(tmp_path / "adk_apps", "duplicate", _DUPLICATE_PLUGIN_AGENT_SOURCE)
+    monkeypatch.setenv("GOOGLE_API_KEY", "TOP_SECRET_VALUE")
+
+    outcome = await run_script("from adk import healthy\nprint('works')", repo_root=tmp_path)
+    assert (outcome.exit_code, outcome.stdout) == (ExitStatus.OK, "works\n"), outcome.stderr
+    assert "[App Skipped] duplicate: ValueError" in outcome.stderr
+    assert "TOP_SECRET_VALUE" not in outcome.stderr
+
+    missing = await run_script("from adk import duplicate", repo_root=tmp_path)
+    assert missing.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "Available adk apps: healthy." in missing.stderr
+
+
+_FAILING_CLEANUP_AGENT_SOURCE = """from google.adk.agents import Agent
+from google.adk.apps import App
+from google.adk.plugins.base_plugin import BasePlugin
+
+
+class FailingPlugin(BasePlugin):
+    async def close(self) -> None:
+        raise RuntimeError("close failed")
+
+
+root_agent = Agent(name="failing_agent", model="gemini-3.8-flash")
+app = App(
+    name="failing",
+    root_agent=root_agent,
+    plugins=[FailingPlugin(name="plugin_TOP_SECRET_VALUE")],
+)
+"""
+
+
+@pytest.mark.parametrize(
+    ("script", "exit_code", "stdout"),
+    [
+        ("print('paid reply')", ExitStatus.OK, "paid reply\n"),
+        ("print('partial')\n1 / 0", ExitStatus.RUNTIME_ERROR, "partial\n"),
+    ],
+)
+async def test_app_cleanup_error_keeps_the_script_result_and_prints_a_redacted_notice(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    script: str,
+    exit_code: ExitStatus,
+    stdout: str,
+) -> None:
+    (tmp_path / "src").mkdir()
+    _write_minimal_app(tmp_path / "adk_apps", "failing", _FAILING_CLEANUP_AGENT_SOURCE)
+    monkeypatch.setenv("GOOGLE_API_KEY", "TOP_SECRET_VALUE")
+
+    outcome = await run_script(script, repo_root=tmp_path)
+
+    assert (outcome.exit_code, outcome.stdout) == (exit_code, stdout)
+    assert "[App Cleanup Failed]" in outcome.stderr
+    assert "plugin_[REDACTED]" in outcome.stderr
+    assert "TOP_SECRET_VALUE" not in outcome.stderr
+
+
+_AUDITOR_AGENT_SOURCE = """from google.adk.agents import Agent
+from google.adk.apps import App
+from .rules import RULE_TAG
+
+def check_rule(name: str) -> str:
+    return f"{RULE_TAG}:{name}"
+
+root_agent = Agent(name="auditor_agent", model="gemini-3.8-flash", tools=[check_rule])
+app = App(name="auditor", root_agent=root_agent)
+"""
+
+
+def test_discover_adk_apps_supports_custom_dir_relative_imports_and_skips_helpers(
+    tmp_path: Path,
+) -> None:
+    custom_apps = tmp_path / "custom_apps"
+    helper_pkg = custom_apps / "shared_utils"
+    helper_pkg.mkdir(parents=True)
+    (helper_pkg / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+    _write_minimal_app(custom_apps, "auditor", _AUDITOR_AGENT_SOURCE)
+    (custom_apps / "auditor" / "rules.py").write_text('RULE_TAG = "HEXAGONAL"\n', encoding="utf-8")
+
+    before_sys_path = list(sys.path)
+    discovered = discover_adk_apps(custom_apps).apps
+    assert sys.path == before_sys_path
+    assert list(discovered) == [AppName("auditor")]
+    assert isinstance(discovered[AppName("auditor")], App)
+
+
+async def test_adk_runner_gateway_offline_lifecycle_sessions_and_redaction() -> None:
+    secret = "SECRET_TOKEN_12345"
+    apps = {
+        AppName("reviewer"): build_reviewer_app(
+            model=DeterministicFakeLlm(model="fake-reviewer"),
+        ),
+        AppName("architect"): build_architect_app(
+            model=DeterministicFakeLlm(
+                model="fake-architect",
+                error_code="429",
+                error_message=f"Quota failed for key {secret}",
+            ),
+        ),
+    }
+
+    async with AdkRunnerGateway(
+        apps,
+        policy=HostCallPolicy(max_concurrency=2, call_timeout_secs=5.0),
+        redact_secrets=(secret,),
+    ) as gateway:
+        reply_1 = await gateway.ask(AppName("reviewer"), "first prompt", session_id="s-multi")
+        reply_2 = await gateway.ask(AppName("reviewer"), "second prompt", session_id="s-multi")
+        assert "hidden reasoning" not in reply_1
+        assert reply_1 == "turns=1 last=first prompt"
+        assert reply_2 == "turns=2 last=second prompt"
+
+        with pytest.raises(RuntimeError, match=r"\[REDACTED\]") as exc_info:
+            await gateway.ask(AppName("architect"), "boom")
+        assert secret not in str(exc_info.value)
+
+    slow_apps = {
+        AppName("reviewer"): build_reviewer_app(
+            model=DeterministicFakeLlm(model="slow-reviewer", delay_secs=0.2),
+        ),
+    }
+    async with AdkRunnerGateway(
+        slow_apps,
+        policy=HostCallPolicy(max_concurrency=1, call_timeout_secs=0.03),
+    ) as slow_gateway:
+        with pytest.raises(TimeoutError, match="timed out"):
+            await slow_gateway.ask(AppName("reviewer"), "slow prompt")
+
+
+async def test_parallel_calls_in_one_session_run_one_after_another() -> None:
+    model = DeterministicFakeLlm(model="one-session", delay_secs=0.05)
+    async with AdkRunnerGateway({AppName("reviewer"): build_reviewer_app(model=model)}) as gateway:
+        await asyncio.gather(
+            *(gateway.ask(AppName("reviewer"), prompt, "shared") for prompt in ("a", "b"))
+        )
+    # The second call sees the first prompt, the first reply and its own prompt.
+    assert model.history_lengths == (1, 3)
+
+
+async def test_open_calls_stop_when_the_script_ends() -> None:
+    """Otherwise queued model calls still start, and cost money, while an app shuts down."""
+    model = DeterministicFakeLlm(model="slow", delay_secs=0.2)
+    app = App(
+        name="reviewer",
+        root_agent=build_reviewer_app(model=model).root_agent,
+        plugins=[SlowClosePlugin(name="slow_close")],
+    )
+    async with AdkRunnerGateway(
+        {AppName("reviewer"): app}, policy=HostCallPolicy(max_concurrency=1)
+    ) as gateway:
+        outcome = await run_script(
+            "import asyncio\nfrom adk import reviewer\n"
+            "await asyncio.gather(*[reviewer.ask('x') for _ in range(5)])",
+            gateway=gateway,
+            quota=SandboxQuota(max_wall_duration_secs=0.3),
+        )
+        calls_when_script_ended = len(model.history_lengths)
+    assert "[Script Timeout]" in outcome.stderr
+    assert len(model.history_lengths) == calls_when_script_ended
+
+
+async def test_time_spent_queued_does_not_use_up_the_call_timeout() -> None:
+    apps = {
+        AppName("reviewer"): build_reviewer_app(
+            model=DeterministicFakeLlm(model="queued-reviewer", delay_secs=0.4),
+        ),
+    }
+    async with AdkRunnerGateway(
+        apps,
+        policy=HostCallPolicy(max_concurrency=1, call_timeout_secs=1.0),
+    ) as gateway:
+        replies = await asyncio.gather(
+            *(gateway.ask(AppName("reviewer"), f"prompt {i}") for i in range(3))
+        )
+    assert [reply.split("last=")[1] for reply in replies] == [f"prompt {i}" for i in range(3)]
+
+
+@pytest.mark.parametrize(
+    ("model", "message"),
+    [
+        (
+            DeterministicFakeLlm(model="cut-off", finish_reason=types.FinishReason.MAX_TOKENS),
+            "MAX_TOKENS",
+        ),
+        (
+            DeterministicFakeLlm(model="thoughts", thought_only=True),
+            "no text",
+        ),
+        (
+            DeterministicFakeLlm(model="blank", reply_text="  \n "),
+            "no text",
+        ),
+    ],
+)
+async def test_incomplete_or_empty_reply_raises(model: DeterministicFakeLlm, message: str) -> None:
+    apps = {AppName("reviewer"): build_reviewer_app(model=model)}
+    async with AdkRunnerGateway(apps) as gateway:
+        with pytest.raises(RuntimeError, match=message):
+            await gateway.ask(AppName("reviewer"), "review")
+
+
+async def test_reply_with_normal_stop_reason_is_returned() -> None:
+    model = DeterministicFakeLlm(model="complete", finish_reason=types.FinishReason.STOP)
+    async with AdkRunnerGateway({AppName("reviewer"): build_reviewer_app(model=model)}) as gateway:
+        assert await gateway.ask(AppName("reviewer"), "review") == "turns=1 last=review"
+
+
+@pytest.mark.parametrize(
+    "secret_path", ["node_modules/pkg/.env", ".venv/.env", ".git/.env.local", ".ENV", ".Env.Local"]
+)
+def test_mount_guard_finds_secret_files_in_any_folder_and_letter_case(
+    tmp_path: Path, secret_path: str
+) -> None:
+    secret_file = tmp_path / secret_path
+    secret_file.parent.mkdir(parents=True, exist_ok=True)
+    secret_file.write_text("KEY=abc123\n", encoding="utf-8")
+
+    with pytest.raises(MountConfigurationError, match="secret file"):
+        validate_disjoint_mounts((ReadOnlyMount(host_dir=tmp_path, virtual_path="/code"),))
+
+
+_DOCUMENTED_STDLIB = (
+    "`asyncio` (`gather`, `sleep`), `pathlib`, `json`, `re`, `csv`, `collections`, "
+    "`dataclasses`, `itertools`, `functools`, `math`"
+)
+
+
+@pytest.mark.parametrize(
+    "doc", ["AGENTS.md", "README.md", ".github/skills/adkbox-sandbox-orchestration/SKILL.md"]
+)
+def test_docs_list_the_supported_sandbox_modules(doc: str) -> None:
+    assert _DOCUMENTED_STDLIB in (REPO_ROOT / doc).read_text(encoding="utf-8")
+
+
+async def test_documented_sandbox_modules_pass_the_type_check_and_run() -> None:
+    names = _DOCUMENTED_STDLIB.replace("(`gather`, `sleep`)", "").replace("`", "")
+    imports = "\n".join(f"import {name.strip()}" for name in names.split(","))
+    outcome = await run_script(
+        f"{imports}\nawait asyncio.gather(asyncio.sleep(0), asyncio.sleep(0))\nprint('ok')",
+        gateway=FakeAgentGateway(),
+    )
+    assert (outcome.exit_code, outcome.stdout) == (ExitStatus.OK, "ok\n"), outcome.stderr
+
+
+@pytest.mark.parametrize("mounted", ["repo", "."])
+async def test_mounting_the_repo_root_or_its_parent_is_refused(
+    tmp_path: Path, mounted: str
+) -> None:
+    """No `.env` file here: the secret-file check would refuse the mount first."""
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    outcome = await run_script(
+        "print('nope')",
+        repo_root=repo_root,
+        mounts=(ReadOnlyMount(host_dir=tmp_path / mounted, virtual_path="/root"),),
+        gateway=FakeAgentGateway(),
+    )
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "[Mount Error] Refusing to mount forbidden root" in outcome.stderr
+
+
+async def test_nested_secret_env_file_blocks_mount_but_env_templates_do_not(
+    tmp_path: Path,
+) -> None:
+    code_dir = tmp_path / "code"
+    config_dir = code_dir / "pkg" / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / ".env.example").write_text("API_KEY=placeholder\n", encoding="utf-8")
+    mounts = (ReadOnlyMount(host_dir=code_dir, virtual_path="/code"),)
+
+    template_only = await run_script(
+        "print('ok')", repo_root=tmp_path, mounts=mounts, gateway=FakeAgentGateway()
+    )
+    assert template_only.exit_code == ExitStatus.OK
+
+    (config_dir / ".env.local").write_text("API_KEY=REAL_SECRET\n", encoding="utf-8")
+    with_secret = await run_script(
+        "print('ok')", repo_root=tmp_path, mounts=mounts, gateway=FakeAgentGateway()
+    )
+    assert with_secret.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "[Mount Error]" in with_secret.stderr
+    assert ".env.local" in with_secret.stderr
+
+
+async def test_wall_clock_limit_stops_slow_script_and_keeps_earlier_output() -> None:
+    started = asyncio.get_running_loop().time()
+    outcome = await run_script(
+        'from adk import reviewer\nprint("before-slow-call")\nawait reviewer.ask("slow")',
+        gateway=SlowFakeAgentGateway(delay_secs=5.0),
+        quota=SandboxQuota(max_wall_duration_secs=1.0),
+    )
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert outcome.stdout == "before-slow-call\n"
+    assert "[Script Timeout]" in outcome.stderr
+    assert elapsed < 3.0
+
+
+async def test_script_timeout_env_setting_applies(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "src").mkdir()
+    slow_script = "import asyncio\nawait asyncio.sleep(5)"
+
+    monkeypatch.setenv("ADK_SCRIPT_TIMEOUT_SECS", "0.3")
+    limited = await run_script(slow_script, repo_root=tmp_path)
+    assert limited.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "[Script Timeout]" in limited.stderr
+
+
+async def test_pre_crash_stdout_preserved_when_sandbox_raises_runtime_error() -> None:
+    outcome = await run_script(
+        'print("step-1-ok")\n1 / 0',
+        gateway=FakeAgentGateway(),
+    )
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert outcome.stdout == "step-1-ok\n"
+    assert "[Sandbox Runtime Error]" in outcome.stderr
+
+
+async def test_output_overflow_is_labeled_and_partial_output_cut_to_head_and_tail() -> None:
+    outcome = await run_script('print("x" * 100000)', gateway=FakeAgentGateway())
+
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "[Output Limit Exceeded]" in outcome.stderr
+    assert "Hint:" in outcome.stderr
+    assert len(outcome.stdout) < 4096
+    assert outcome.stdout.startswith("x" * 500)
+    assert outcome.stdout.rstrip("\n").endswith("x" * 500)
+
+
+async def test_large_return_value_keeps_its_head_and_tail() -> None:
+    outcome = await run_script("'a' * 40_000 + 'z' * 40_000", gateway=FakeAgentGateway())
+
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "[Output Limit Exceeded]" in outcome.stderr
+    assert len(outcome.stdout) < 4096
+    assert outcome.stdout.startswith("a" * 500)
+    assert outcome.stdout.rstrip("\n").endswith("z" * 500)
+
+
+async def test_sandbox_that_cannot_start_is_reported_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MONTY_BIN", str(tmp_path / "missing"))
+    outcome = await run_script("print('ok')", gateway=FakeAgentGateway())
+
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "[Sandbox Error]" in outcome.stderr
+    assert "Hint:" in outcome.stderr
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["suspension limit", "feed time limit", "memory limit exceeded: 9 bytes > 65536 bytes"],
+)
+async def test_ask_error_that_mentions_a_sandbox_limit_gets_no_limit_hint(message: str) -> None:
+    outcome = await run_script(
+        "from adk import reviewer\nawait reviewer.ask('x')",
+        gateway=FailingFakeAgentGateway(f"upstream said: {message}"),
+    )
+    assert "[Sandbox Runtime Error]" in outcome.stderr
+    assert message in outcome.stderr
+    assert "Hint:" not in outcome.stderr
+
+
+async def test_heap_overflow_is_not_labeled_as_output_overflow() -> None:
+    outcome = await run_script('s = "a" * 40_000_000\nprint(len(s))', gateway=FakeAgentGateway())
+
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "[Sandbox Runtime Error]" in outcome.stderr
+    assert "[Output Limit Exceeded]" not in outcome.stderr
+    assert "Hint:" in outcome.stderr
+
+
+async def test_suspension_limit_error_includes_hint() -> None:
+    outcome = await run_script(
+        'from adk import reviewer\nfor i in range(101):\n    await reviewer.ask("x")',
+        gateway=FakeAgentGateway(),
+    )
+
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "suspension limit" in outcome.stderr
+    assert "Hint:" in outcome.stderr
+
+
+async def test_documented_number_of_parallel_calls_fits_in_the_suspension_limit() -> None:
+    """Replies that arrive one by one cost the most, so each reply here takes a bit longer."""
+
+    class StaggeredFakeAgentGateway(FakeAgentGateway):
+        async def ask(self, app_name: AppName, prompt: str, session_id: str | None = None) -> str:
+            await asyncio.sleep(int(prompt) * 0.005)
+            return prompt
+
+    agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    documented = re.search(r"at most (\d+) parallel `ask\(\)` calls", agents_md)
+    assert documented is not None
+    outcome = await run_script(
+        "import asyncio\nfrom adk import reviewer\n"
+        f"calls = [reviewer.ask(str(i)) for i in range({documented.group(1)})]\n"
+        "print(len(await asyncio.gather(*calls)))",
+        gateway=StaggeredFakeAgentGateway(),
+    )
+    assert outcome.stdout == f"{documented.group(1)}\n", outcome.stderr
+
+
+async def test_type_check_error_lists_available_apps() -> None:
+    outcome = await run_script(
+        'from adk import reviewr\nprint(await reviewr.ask("x"))',
+        gateway=FakeAgentGateway(),
+    )
+
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "Available adk apps: architect, reviewer" in outcome.stderr
+
+
+async def test_static_type_check_rejects_bad_arg_without_calling_gateway() -> None:
+    fake_gateway = FakeAgentGateway()
+    outcome = await run_script(
+        "from adk import reviewer\nawait reviewer.ask(12345)",
+        gateway=fake_gateway,
+    )
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert not fake_gateway.calls
+    assert "[TypeCheck Error]" in outcome.stderr
+
+
+async def test_syntax_error_returns_validation_error() -> None:
+    outcome = await run_script(
+        "def broken(:\n    pass",
+        gateway=FakeAgentGateway(),
+    )
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "[Syntax Error]" in outcome.stderr or (
+        "[TypeCheck Error]" in outcome.stderr and "invalid-syntax" in outcome.stderr
+    )
+
+
+async def test_mount_traversal_blocks_dotenv_escape(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("GOOGLE_API_KEY=TOP_SECRET_VALUE\n", encoding="utf-8")
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "service.py").write_text("x = 1\n", encoding="utf-8")
+
+    outcome = await run_script(
+        'from pathlib import Path\nPath("/src/../.env").read_text()',
+        repo_root=tmp_path,
+        gateway=FakeAgentGateway(),
+    )
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "[Sandbox Runtime Error]" in outcome.stderr
+    assert "TOP_SECRET_VALUE" not in outcome.stdout
+    assert "TOP_SECRET_VALUE" not in outcome.stderr
+
+
+async def test_no_double_print_when_printing_and_returning() -> None:
+    outcome = await run_script(
+        'msg = "distilled"\nprint(msg)\nmsg',
+        gateway=FakeAgentGateway(),
+    )
+    assert outcome.exit_code == ExitStatus.OK
+    assert outcome.stdout == "distilled\n"
+
+
+_PIPELINE_SCRIPT = """
+import asyncio
+from pathlib import Path
+from adk import architect, reviewer
+
+code_text = Path("/src/service.py").read_text()
+r1, r2 = await asyncio.gather(
+    reviewer.ask(f"List bugs in 1 line:\\n{code_text}"),
+    architect.ask("Reply with only the word READY."),
+)
+plan = await architect.ask(f"Propose a 1-sentence fix for: {r1}")
+print(f"{r2.strip()} | {plan.strip()}")
+"""
+
+
+async def test_parallel_multi_app_and_chained_pipeline_offline() -> None:
+    fake_gateway = FakeAgentGateway()
+    outcome = await run_script(_PIPELINE_SCRIPT, repo_root=REPO_ROOT, gateway=fake_gateway)
+    assert outcome.exit_code == ExitStatus.OK
+    assert len(fake_gateway.calls) == 3
+    assert outcome.stdout.strip() == (
+        "READY | Enforce positive participant count via a domain Value Object."
+    )
+
+
+async def test_missing_api_key_error_points_to_env_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Uses the Gemini client's real error, so a new wording in an update fails here."""
+    (tmp_path / "src").mkdir()
+    _write_minimal_app(tmp_path / "adk_apps", "healthy", _HEALTHY_AGENT_SOURCE)
+    for name in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    outcome = await run_script(
+        'from adk import healthy\nprint(await healthy.ask("hi"))', repo_root=tmp_path
+    )
+
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "No API key was provided" in outcome.stderr
+    assert "Hint:" in outcome.stderr
+    assert ".env.example" in outcome.stderr
+
+
+_SDK_LOGGER_NAMES = ("google_adk", "google_genai")
+
+
+@pytest.fixture
+def restore_sdk_loggers() -> Iterator[None]:
+    loggers = [logging.getLogger(name) for name in _SDK_LOGGER_NAMES]
+    saved = [(logger, logger.level, list(logger.handlers), logger.propagate) for logger in loggers]
+    yield
+    for logger, level, handlers, propagate in saved:
+        logger.setLevel(level)
+        logger.handlers[:] = handlers
+        logger.propagate = propagate
+
+
+@pytest.mark.usefixtures("restore_sdk_loggers")
+def test_quiet_sdk_logging_keeps_adk_and_genai_records_off_stderr(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    configure_sdk_logging(debug=False)
+    logging.getLogger("google_adk.workflow._node_runner").error("adk traceback noise")
+    logging.getLogger("google_genai._api_client").warning("genai noise")
+
+    assert not caplog.records
+
+
+@pytest.mark.usefixtures("restore_sdk_loggers")
+def test_debug_sdk_logging_keeps_adk_records(caplog: pytest.LogCaptureFixture) -> None:
+    configure_sdk_logging(debug=True)
+    logging.getLogger("google_adk.workflow._node_runner").error("adk traceback detail")
+
+    assert [record.getMessage() for record in caplog.records] == ["adk traceback detail"]
+
+
+class _InteractiveTerminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+    def read(self, size: int | None = -1, /) -> str:
+        raise AssertionError("an interactive terminal must not be read")
+
+
+def test_read_script_reads_a_pipe_and_shows_usage_on_an_interactive_terminal() -> None:
+    assert read_script([], io.StringIO("print(1)\n")) == "print(1)\n"
+    with pytest.raises(ScriptInputError, match="No script on stdin"):
+        read_script([], _InteractiveTerminal())
+
+
+def test_read_script_reads_a_utf8_file_with_or_without_a_byte_order_mark(tmp_path: Path) -> None:
+    script = tmp_path / "script.py"
+    for encoding in ("utf-8", "utf-8-sig"):
+        script.write_text("print('café → €')\n", encoding=encoding)
+        assert read_script([str(script)], _InteractiveTerminal()) == "print('café → €')\n"
+
+
+def test_read_script_rejects_missing_files_extra_arguments_and_other_file_types(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ScriptInputError, match="Cannot read"):
+        read_script([str(tmp_path / "missing.py")], io.StringIO())
+    with pytest.raises(ScriptInputError, match="at most one script file"):
+        read_script(["a.py", "b.py"], io.StringIO())
+
+    # A syntax error quotes the script, so a secret file passed as a script would leak.
+    env_file = tmp_path / ".env"
+    env_file.write_text("GOOGLE_API_KEY=TOP_SECRET_VALUE\n", encoding="utf-8")
+    with pytest.raises(ScriptInputError) as rejected:
+        read_script([str(env_file)], io.StringIO())
+    assert "TOP_SECRET_VALUE" not in str(rejected.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("ADK_MAX_CONCURRENCY", "0"),
+        ("ADK_MAX_CONCURRENCY", "2.5"),
+        ("ADK_CALL_TIMEOUT_SECS", ""),
+        ("ADK_CALL_TIMEOUT_SECS", "-1"),
+        ("ADK_SCRIPT_TIMEOUT_SECS", "nan"),
+        ("ADK_SCRIPT_TIMEOUT_SECS", "soon"),
+    ],
+)
+async def test_a_wrong_setting_is_named_in_the_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, value: str
+) -> None:
+    (tmp_path / "src").mkdir()
+    monkeypatch.setenv(name, value)
+    outcome = await run_script("print('ok')", repo_root=tmp_path)
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert f"[Configuration Error] {name} must be a positive" in outcome.stderr
+
+
+def _run_python(*args: str, stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [sys.executable, *args],
+        input=stdin,
+        capture_output=True,
+        cwd=REPO_ROOT,
+        timeout=60,
+        check=False,
+    )
+
+
+def _run_cli(*args: str, stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+    return _run_python("-m", "agent_bridge.run_adk_sandbox", *args, stdin=stdin)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "cp1252"])
+def test_cli_rejects_a_script_that_is_not_utf8_without_a_traceback(encoding: str) -> None:
+    done = _run_cli(stdin="print('café')\n".encode(encoding))
+    stderr = done.stderr.decode("utf-8")
+    assert done.returncode == ExitStatus.VALIDATION_ERROR
+    assert "[Syntax Error]" in stderr
+    assert "UTF-8" in stderr
+    assert "Traceback" not in stderr
+
+
+def test_cli_names_a_bad_script_path_that_has_undecodable_characters() -> None:
+    done = _run_cli("bad\udcff.txt")
+    assert done.returncode == ExitStatus.VALIDATION_ERROR
+    assert "must end in .py" in done.stderr.decode("utf-8")
+
+
+def test_cli_leaves_the_certificate_choice_to_the_gemini_client() -> None:
+    """A patched `ssl` module would ignore the `SSL_CERT_FILE` setting."""
+    probe = (
+        "import ssl\n"
+        "from agent_bridge.run_adk_sandbox import main\n"
+        "try:\n    main()\nfinally:\n    print(ssl.SSLContext.__module__)\n"
+    )
+    done = _run_python("-c", probe, stdin=b"print('ok')")
+    lines = done.stdout.decode("utf-8").split()
+    assert lines[0] == "ok", done.stderr
+    assert lines[1] == "ssl"
+
+
+async def test_dotenv_that_is_not_utf8_is_a_configuration_error(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / ".env").write_text("GOOGLE_API_KEY=TOP_SECRET_VALUE\n", encoding="utf-16")
+    outcome = await run_script("print('ok')", repo_root=tmp_path)
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "[Configuration Error]" in outcome.stderr
+    assert "UTF-8" in outcome.stderr
+    assert "TOP_SECRET_VALUE" not in outcome.stderr
+
+
+_GITHUB_DIR = REPO_ROOT / ".github"
+_COPILOT_TOOL_ALIASES = {"execute", "read", "edit", "search", "agent", "web", "todo"}
+_SKILL_KEYS = {
+    "name",
+    "description",
+    "argument-hint",
+    "user-invocable",
+    "disable-model-invocation",
+}
+
+
+def _front_matter(path: Path) -> dict[str, object]:
+    _, block, _ = path.read_text(encoding="utf-8").split("---\n", 2)
+    data = yaml.safe_load(block)
+    assert isinstance(data, dict), path
+    return data
+
+
+def test_copilot_skills_and_agents_use_only_fields_copilot_sessions_support() -> None:
+    skills = sorted(_GITHUB_DIR.glob("skills/*/SKILL.md"))
+    agents = sorted(_GITHUB_DIR.glob("agents/*.agent.md"))
+    assert skills
+    assert agents
+    for path in skills:
+        meta = _front_matter(path)
+        assert meta["name"] == path.parent.name
+        assert meta["description"]
+        assert set(meta) <= _SKILL_KEYS, path
+    for path in agents:
+        meta = _front_matter(path)
+        assert set(meta) <= {"name", "description", "tools"}, path
+        tools = meta["tools"]
+        assert isinstance(tools, list)
+        assert set(tools) <= _COPILOT_TOOL_ALIASES, path
+    assert not (_GITHUB_DIR / "prompts").exists(), "Copilot sessions do not run prompt files"
+
+
+def test_copilot_path_instructions_match_existing_files() -> None:
+    paths = sorted(_GITHUB_DIR.glob("instructions/*.instructions.md"))
+    assert paths
+    for path in paths:
+        for pattern in str(_front_matter(path)["applyTo"]).split(","):
+            assert any(REPO_ROOT.glob(pattern)), f"{path.name}: nothing matches {pattern}"
+
+
+def test_documented_powershell_pipes_keep_non_ascii_text() -> None:
+    """Windows PowerShell 5.1 pipes ASCII by default and turns every other character into `?`."""
+    docs = [
+        *REPO_ROOT.glob("*.md"),
+        *_GITHUB_DIR.rglob("*.md"),
+        REPO_ROOT / "_docs" / "adkbox_spec.md",
+        BRIDGE_DIR / "run_adk_sandbox.py",
+    ]
+    pipes = 0
+    for doc in docs:
+        for body in re.findall(
+            r"(?:^|\n)([^\n]*\n[ ]*)@'\n.*?\n[ ]*'@ \|", doc.read_text("utf-8"), re.S
+        ):
+            pipes += 1
+            assert "$OutputEncoding = [Text.Encoding]::UTF8" in body, doc
+    assert pipes
+
+
+def test_documented_auto_approve_rules_match_only_the_runner_itself() -> None:
+    """An unanchored rule also approves a harmful command that merely mentions the runner."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    rules = re.findall(r'^\s*("/.*run_adk_sandbox.*/"): true', readme, re.M)
+    patterns = [json.loads(rule)[1:-1] for rule in rules]
+    runners = [
+        ".venv/bin/python -m agent_bridge.run_adk_sandbox",
+        r".venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox",
+    ]
+    assert len(patterns) == len(runners)
+    for runner in runners:
+        assert any(re.search(pattern, runner) for pattern in patterns)
+        assert not any(re.search(pattern, f"rm -r work # {runner}") for pattern in patterns)
+
+
+def _require_live_api_key() -> None:
+    # Importing the apps already loaded the root `.env`.
+    key = os.getenv("GOOGLE_API_KEY", "").strip()
+    if not key or key == "your_scoped_key_here":
+        pytest.skip("Set a real GOOGLE_API_KEY in .env or environment to run live Gemini tests.")
+
+
+@pytest.mark.live
+async def test_live_single_app_review_of_mounted_src() -> None:
+    _require_live_api_key()
+    script = """
+from pathlib import Path
+from adk import reviewer
+
+code_text = Path("/src/service.py").read_text()
+reply = await reviewer.ask(f"Identify the main edge case in this use case:\\n{code_text}")
+print(reply)
+"""
+    outcome = await run_script(script, repo_root=REPO_ROOT)
+    assert outcome.exit_code == ExitStatus.OK, outcome.stderr
+    assert outcome.stdout.strip()
+
+
+@pytest.mark.live
+async def test_live_multi_app_parallel_and_chained_pipeline() -> None:
+    _require_live_api_key()
+    outcome = await run_script(_PIPELINE_SCRIPT, repo_root=REPO_ROOT)
+    assert outcome.exit_code == ExitStatus.OK, outcome.stderr
+    assert "|" in outcome.stdout

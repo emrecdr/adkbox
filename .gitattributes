@@ -1,0 +1,2 @@
+# Text files use LF in every checkout, whatever core.autocrlf says on Windows.
+* text=auto eol=lf

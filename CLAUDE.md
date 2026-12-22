@@ -1,0 +1,155 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Source of truth
+
+- `AGENTS.md` is canonical for Sandbox Mode usage (how to call `reviewer` / `architect`) and for the
+  architecture and import rules. Read it first. This file only adds what `AGENTS.md` does not cover.
+- `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, and
+  `.github/skills/*/SKILL.md` restate the same rules for Copilot. `GEMINI.md` imports `AGENTS.md`.
+  When a rule changes, update `AGENTS.md` and these copies together.
+
+## Commands
+
+Python 3.13 runs locally (`.python-version`). Code must stay compatible with Python 3.12.
+
+```bash
+uv sync                                    # install dependencies into .venv
+uv run ruff check .                        # lint
+uv run ruff format --check .               # format check (uv run ruff format . to fix)
+uv run pyrefly check                       # type check for this system
+uv run pyrefly check --python-platform windows   # type check for Windows from macOS
+uv run pytest -W error                     # full suite; live tests skip without a real key
+uv run pytest -W error "tests/test_sandbox_bridge.py::test_syntax_error_returns_validation_error"
+uv run pytest -m "not live"                # offline tests only
+uv run pytest -m live                      # live Gemini tests (needs GOOGLE_API_KEY in .env)
+uv run adk web adk_apps                    # standalone ADK web UI for all apps
+uv run adk run adk_apps/reviewer           # standalone terminal chat with one app
+```
+
+- A change is done only when all four gates pass: `ruff check`, `ruff format --check`,
+  `pyrefly check`, and `pytest -W error`.
+- `-W error` is deliberate. Any warning fails the suite.
+- Run the sandbox with `.venv/bin/python -m agent_bridge.run_adk_sandbox` and the script on
+  stdin, never with `uv run` (see `AGENTS.md`).
+
+## Architecture
+
+Three bounded contexts, each a flat set of modules:
+
+- `adk_apps/`: standalone Google ADK apps. Each app runs with plain `adk web` / `adk run` and
+  knows nothing about the bridge. Apps call `load_dotenv()` themselves for standalone mode. The
+  rule that only the composition root reads `.env` applies to `agent_bridge/`, not to `adk_apps/`.
+- `agent_bridge/`: the sandbox runner, built as ports and adapters.
+- `src/`: a small reference billing slice. It is mounted read-only at `/src` as a review target.
+  `src/service.py` contains a deliberate bug (`participants <= 0`, cent-remainder drift). Do not
+  fix it unless asked: the docs and the live tests use it.
+
+Non-goals from `_docs/adkbox_spec.md`: no MCP server, no A2A server, no `uvicorn` HTTP bridge, no
+DI container, no nested DDD package trees, no Docker.
+
+### Sandbox run flow
+
+1. `run_adk_sandbox.main()` hides `google_adk` / `google_genai` logs unless `ADKBOX_DEBUG=1`,
+   reads the script from stdin or from one `.py` path (an interactive terminal gets usage text and
+   exit 2), and calls `run_script()`, the composition root.
+2. `run_script()` builds `ReadOnlyMount`s from `DEFAULT_READ_ONLY_MOUNTS` and a `SandboxRequest`
+   that lists the repo root as a forbidden root. `application.validate_sandbox_request()` runs
+   before `.env` loads or any ADK runner starts.
+3. An injected `gateway` (tests) is used as-is, and `.env` is never read. Otherwise the root
+   loads `.env`, parses `HostCallPolicy` from `ADK_MAX_CONCURRENCY` / `ADK_CALL_TIMEOUT_SECS`
+   and the script wall-clock limit from `ADK_SCRIPT_TIMEOUT_SECS`, calls
+   `adk_adapter.discover_adk_apps()`, and opens `AdkRunnerGateway` (one `InMemoryRunner` per app).
+4. `monty_adapter.MontySandboxAdapter` turns the gateway into a virtual `adk` module: one
+   submodule per app, each with an `ask` function and a generated `.pyi` stub. `pydantic-monty`
+   type-checks the script with `ty` against these stubs, then runs it within `SandboxQuota`
+   limits. Each `adk.<app>.ask()` call crosses back to the host, so the API key never enters
+   the sandbox.
+5. Monty exceptions map to `ExitStatus`: syntax and type-check errors give `VALIDATION_ERROR`,
+   all others give `RUNTIME_ERROR`. Each failure prints a `[Header]` and, where useful, a
+   `Hint:` line. Output printed before a failure is kept; on `[Output Limit Exceeded]` only its
+   head and tail are kept. A script past `SandboxQuota.max_wall_duration_secs` ends as
+   `[Script Timeout]`. The script's return value is printed only when the script printed nothing.
+6. `run_script()` prepends one `[App Skipped] <app>: <error>` line per app that failed to load or start and
+   an `[App Cleanup Failed]` line when an app fails to shut down (the exit code does not change),
+   and appends a `.env` setup hint when the error says no API key was provided.
+
+### App discovery (`discover_adk_apps`)
+
+- Scans the packages in `adk_apps/`. Skips folders that are not a valid `AppName` or that have
+  no `agent.py`.
+- Returns `DiscoveredApps`: `.apps` (name to `App`) and `.failures` (name to error line). An app
+  whose `agent.py` raises, exits, or defines no valid `app` / `root_agent`, or whose `App.name`
+  differs from the folder name, goes to `.failures`; the other apps still load.
+- Uses the module-level `app` when it is an `App`. Otherwise wraps `root_agent`.
+- A non-default apps directory is imported under a synthetic namespace without changing
+  `sys.path`. This is why code inside an app must use relative imports.
+- A new app needs no bridge code. It appears as `from adk import <app>` automatically.
+
+### Gateway (`AdkRunnerGateway`)
+
+- Every call uses `user_id="coding_agent"`. A call without `session_id` gets a random one.
+  Sessions live only for one script run.
+- A global semaphore, a lock per (app, session), and a per-call timeout bound each call.
+  The timeout starts after the lock and semaphore are acquired, so queue time does not count.
+- TLS certificates are the Gemini client's choice: the operating system's store, or the PEM file
+  in `SSL_CERT_FILE`. Do not patch `ssl` (for example with `truststore`): that ignores `SSL_CERT_FILE`.
+- An app whose runner cannot start goes to `failures`; the other apps still work.
+- When the script ends, calls that are still open are cancelled before the apps close. Monty does
+  not cancel them, and queued model calls would still cost money.
+- Error messages are scrubbed of the `GOOGLE_API_KEY` / `GEMINI_API_KEY` values.
+- `ask()` returns the last final, non-thought text of the turn. It raises when the model stopped
+  early (for example `MAX_TOKENS`) or returned no text.
+
+### Apps and models
+
+- The default model is `gemini-3.8-flash`; `ADK_MODEL` overrides it. A value in
+  `adk_apps/<app>/.env` applies only to that app and wins over the shared value. Exception: under
+  `adk web` / `adk api_server`, ADK loads each app's `.env` into the shared environment. An app's
+  model then reaches other apps when the shared `.env` has no `ADK_MODEL`.
+- An empty `GOOGLE_API_KEY` / `GEMINI_API_KEY` in the shell counts as not set, in the runner and in
+  each app. Otherwise `load_dotenv` would keep the empty value and ignore the key in `.env`.
+- Each app's `resolve_model()` wraps Gemini model names in `Gemini(retry_options=...)` for
+  bounded HTTP retries. Without it, google-genai makes one attempt and a `429` fails the call.
+  Keep it in new apps (template in `.github/skills/adkbox-app-and-bridge-dev/SKILL.md`).
+
+### Host code conventions
+
+- Anchor host paths to `Path(__file__).resolve().parent.parent`, never `Path.cwd()`.
+- Pass `encoding="utf-8"` explicitly (ruff rule `PLW1514`). The runner must work on macOS and
+  Windows PowerShell.
+- Windows PowerShell 5.1 pipes ASCII unless `$OutputEncoding` is set. Every documented PowerShell
+  pipe must set it; a test checks this.
+
+## Tests
+
+All tests are in `tests/test_sandbox_bridge.py`.
+
+- AST tests enforce the import rules in `AGENTS.md`. A forbidden import fails the suite.
+- To run the real Monty sandbox offline, pass `FakeAgentGateway` as `run_script(..., gateway=...)`.
+- To test `AdkRunnerGateway`, use `DeterministicFakeLlm(BaseLlm)`. Every `BaseLlm` test subclass
+  must override the `capabilities` property. Without it, ADK emits a `FutureWarning` and
+  `-W error` fails.
+- Use `monkeypatch` only for environment variables: the settings and API keys `run_adk_sandbox.py` reads, and
+  `ADK_MODEL` / app `.env` handling in `adk_apps/`. Give each test a `tmp_path` root with no real `.env`, so `load_dotenv()` does not leak values into later tests.
+- Mark network tests `@pytest.mark.live` and call `_require_live_api_key()`. The default run
+  must stay offline.
+- Tests that call `configure_sdk_logging` use the `restore_sdk_loggers` fixture, so the global
+  logger state does not leak into later tests.
+
+## Keep in sync
+
+- `_docs/adkbox_spec.md` is a design document. It links to source files and does not copy them.
+  Update it when the architecture, security model, or sandbox limits change.
+- When an error header, limit, or setting changes, update `AGENTS.md`, `README.md`, and
+  `.github/skills/adkbox-sandbox-orchestration/SKILL.md` together.
+- `.github/skills/` holds all Copilot workflows. Copilot sessions do not run prompt files, and they
+  do not support `handoffs` or `argument-hint` in agent files.
+- `ruff format --check` also checks Python code blocks inside Markdown files.
+- To add or rename an app, add its `ask` signature to `AGENTS.md`. Check standalone discovery with
+  `.venv/bin/python -c 'from google.adk.cli.utils.agent_loader import AgentLoader; print(AgentLoader("adk_apps").list_agents())'`.
+- To add a mount, append a disjoint `(host_dir, "/virtual_path")` pair to
+  `DEFAULT_READ_ONLY_MOUNTS`. `validate_disjoint_mounts` rejects the repo root and its ancestors,
+  overlapping mounts, and directories that contain a `.env` or `.env.*` file at any depth
+  (templates such as `.env.example` are allowed).

@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import keyword
+import math
+import re
+from dataclasses import astuple, dataclass, field
+from enum import IntEnum
+from pathlib import Path, PurePosixPath
+
+_VALID_APP_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
+_ENV_TEMPLATE_SUFFIXES = frozenset({".example", ".sample", ".template", ".dist"})
+
+
+def redact(text: str, secrets: tuple[str, ...]) -> str:
+    """Replace every secret in `text`; very short values are skipped, they match normal text."""
+    for secret in secrets:
+        if len(secret) >= 4:
+            text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+class MountConfigurationError(ValueError):
+    """Raised when sandbox mount definitions violate safety or filesystem invariants."""
+
+
+class ExitStatus(IntEnum):
+    """Deterministic process exit codes for sandbox script runs."""
+
+    OK = 0
+    RUNTIME_ERROR = 1
+    VALIDATION_ERROR = 2
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class AppName:
+    """Validated identifier for a standalone ADK application and virtual submodule."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if (
+            self.value == "user"
+            or keyword.iskeyword(self.value)
+            or not _VALID_APP_NAME_RE.match(self.value)
+        ):
+            raise ValueError(
+                f"Invalid ADK app name '{self.value}': must be a valid non-keyword Python "
+                "identifier starting with a letter (letters, digits, underscores) and not 'user'."
+            )
+
+    def __str__(self) -> str:
+        return self.value
+
+
+@dataclass(frozen=True, slots=True)
+class ReadOnlyMount:
+    """Immutable mapping from a real host directory to a virtual POSIX path in Monty."""
+
+    host_dir: Path
+    virtual_path: str
+
+    def __post_init__(self) -> None:
+        raw = self.virtual_path
+        if not raw.startswith("/") or raw.startswith("//"):
+            raise MountConfigurationError(
+                f"Virtual mount path must be a non-root absolute POSIX path: '{raw}'"
+            )
+        segments = [seg for seg in raw.split("/") if seg]
+        if not segments or any(seg in {".", ".."} for seg in segments):
+            raise MountConfigurationError(
+                "Virtual mount path must be a normalized non-root absolute POSIX path "
+                f"without '.' or '..' segments: '{raw}'"
+            )
+        object.__setattr__(self, "host_dir", self.host_dir.resolve())
+        object.__setattr__(self, "virtual_path", "/" + "/".join(segments))
+
+
+def _is_secret_env_file(name: str) -> bool:
+    """Match `.env` and `.env.*` in any letter case, except templates such as `.env.example`."""
+    name = name.casefold()
+    if name == ".env":
+        return True
+    return name.startswith(".env.") and name[len(".env") :] not in _ENV_TEMPLATE_SUFFIXES
+
+
+def _find_secret_env_file(root: Path) -> Path | None:
+    """Return the first `.env`-style secret file under `root`; scripts can read every subfolder."""
+    for dir_path, dir_names, file_names in root.walk():
+        dir_names.sort()
+        for file_name in sorted(file_names):
+            if _is_secret_env_file(file_name):
+                return dir_path / file_name
+    return None
+
+
+def validate_disjoint_mounts(
+    mounts: tuple[ReadOnlyMount, ...],
+    *,
+    forbidden_roots: tuple[Path, ...] = (),
+) -> None:
+    """Ensure mounts exist, stay disjoint, and never expose forbidden roots or `.env` files."""
+    resolved_forbidden = tuple(root.resolve() for root in forbidden_roots)
+    resolved_items: list[tuple[Path, PurePosixPath]] = []
+    for mount in mounts:
+        if not mount.host_dir.is_dir():
+            raise MountConfigurationError(f"Required directory does not exist: {mount.host_dir}")
+        if (secret_file := _find_secret_env_file(mount.host_dir)) is not None:
+            raise MountConfigurationError(
+                f"Refusing to mount '{mount.host_dir}': it contains the secret file "
+                f"'{secret_file.relative_to(mount.host_dir)}'."
+            )
+        for forbidden in resolved_forbidden:
+            if forbidden.is_relative_to(mount.host_dir):
+                raise MountConfigurationError(
+                    f"Refusing to mount forbidden root or ancestor directory: {mount.host_dir}"
+                )
+        vpath = PurePosixPath(mount.virtual_path)
+        for prev_host, prev_vpath in resolved_items:
+            if vpath.is_relative_to(prev_vpath) or prev_vpath.is_relative_to(vpath):
+                raise MountConfigurationError(
+                    f"Overlapping virtual mount paths: '{vpath}' and '{prev_vpath}'"
+                )
+            if mount.host_dir.is_relative_to(prev_host) or prev_host.is_relative_to(mount.host_dir):
+                raise MountConfigurationError(
+                    f"Overlapping host mount directories: '{mount.host_dir}' and '{prev_host}'"
+                )
+        resolved_items.append((mount.host_dir, vpath))
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxQuota:
+    """Resource bounds enforced on each sandboxed Python execution."""
+
+    max_memory_bytes: int = 32_000_000
+    max_feed_duration_secs: float = 5.0
+    max_recursion_depth: int = 100
+    max_suspensions: int = 100
+    max_output_bytes: int = 65_536
+    max_wall_duration_secs: float = 600.0
+
+    def __post_init__(self) -> None:
+        if not all(0 < limit < math.inf for limit in astuple(self)):
+            raise ValueError("All SandboxQuota limits must be positive finite numbers.")
+
+
+@dataclass(frozen=True, slots=True)
+class HostCallPolicy:
+    """Concurrency and timeout bounds for outbound host ADK invocations."""
+
+    max_concurrency: int = 8
+    call_timeout_secs: float = 120.0
+
+    def __post_init__(self) -> None:
+        if self.max_concurrency < 1 or not 0 < self.call_timeout_secs < math.inf:
+            raise ValueError("HostCallPolicy requires max_concurrency >= 1 and finite timeout > 0.")
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxRequest:
+    """Command object describing a single sandbox script execution."""
+
+    code: str
+    mounts: tuple[ReadOnlyMount, ...] = ()
+    quota: SandboxQuota = field(default_factory=SandboxQuota)
+    forbidden_roots: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionOutcome:
+    """Immutable result of running a sandbox script."""
+
+    exit_code: ExitStatus
+    stdout: str = ""
+    stderr: str = ""

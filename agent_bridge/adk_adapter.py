@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import importlib
+import importlib.machinery
+import importlib.util
+import pkgutil
+import sys
+import uuid
+from collections import defaultdict
+from contextlib import AsyncExitStack, aclosing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from google.adk.apps import App
+from google.adk.runners import InMemoryRunner
+from google.adk.workflow import BaseNode
+from google.genai import types
+
+from agent_bridge.domain import AppName, HostCallPolicy, redact
+
+_COMPLETE_FINISH_REASONS = frozenset(
+    {types.FinishReason.STOP, types.FinishReason.FINISH_REASON_UNSPECIFIED}
+)
+_DEFAULT_APPS_DIR = Path(__file__).resolve().parent.parent / "adk_apps"
+
+
+def _resolve_apps_namespace(apps_dir: Path) -> str:
+    """Return the import namespace for `apps_dir` without mutating `sys.path`."""
+    resolved = apps_dir.resolve()
+    if resolved == _DEFAULT_APPS_DIR:
+        return "adk_apps"
+
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
+    namespace = f"_adkbox_apps_{digest}"
+    if namespace not in sys.modules:
+        spec = importlib.machinery.ModuleSpec(namespace, loader=None, is_package=True)
+        spec.submodule_search_locations = [str(resolved)]
+        sys.modules[namespace] = importlib.util.module_from_spec(spec)
+    return namespace
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveredApps:
+    """Healthy ADK Apps by name, plus app folders whose `agent.py` failed to load."""
+
+    apps: dict[AppName, App]
+    failures: dict[str, str]
+
+
+def _load_app(namespace: str, apps_dir: Path, app_name: AppName) -> App:
+    agent_mod = importlib.import_module(f"{namespace}.{app_name}.agent")
+    candidate_app = getattr(agent_mod, "app", None)
+    if isinstance(candidate_app, App):
+        if candidate_app.name != app_name.value:
+            raise ValueError(
+                f"ADK App name '{candidate_app.name}' must match folder "
+                f"'{apps_dir.name}/{app_name}'."
+            )
+        return candidate_app
+
+    candidate_agent = getattr(agent_mod, "root_agent", None)
+    if isinstance(candidate_agent, BaseNode):
+        return App(name=app_name.value, root_agent=candidate_agent)
+    raise ValueError("agent.py defines no valid ADK `app` or `root_agent`.")
+
+
+def _first_line(exc: BaseException) -> str:
+    lines = str(exc).strip().splitlines()
+    return f"{type(exc).__name__}: {lines[0]}" if lines else type(exc).__name__
+
+
+def discover_adk_apps(apps_dir: Path) -> DiscoveredApps:
+    """Discover standalone Google ADK Apps under `apps_dir`; one broken app never hides others."""
+    apps: dict[AppName, App] = {}
+    failures: dict[str, str] = {}
+    if not apps_dir.is_dir():
+        return DiscoveredApps(apps=apps, failures=failures)
+
+    namespace = _resolve_apps_namespace(apps_dir)
+    for module_info in sorted(pkgutil.iter_modules([str(apps_dir)]), key=lambda m: m.name):
+        if not module_info.ispkg:
+            continue
+        try:
+            app_name = AppName(module_info.name)
+        except ValueError:
+            continue
+        if not (apps_dir / app_name.value / "agent.py").is_file():
+            continue
+
+        try:
+            apps[app_name] = _load_app(namespace, apps_dir, app_name)
+        except (Exception, SystemExit) as exc:
+            failures[app_name.value] = _first_line(exc)
+
+    return DiscoveredApps(apps=apps, failures=failures)
+
+
+class AdkRunnerGateway:
+    """Driven Google ADK adapter implementing `AgentGatewayPort` via `InMemoryRunner`."""
+
+    def __init__(
+        self,
+        apps: dict[AppName, App],
+        *,
+        policy: HostCallPolicy | None = None,
+        redact_secrets: tuple[str, ...] = (),
+    ) -> None:
+        resolved_policy = policy or HostCallPolicy()
+        self._apps = dict(apps)
+        self._policy = resolved_policy
+        self._redact_secrets = redact_secrets
+        self._semaphore = asyncio.Semaphore(resolved_policy.max_concurrency)
+        self._stack = AsyncExitStack()
+        self._runners: dict[AppName, InMemoryRunner] = {}
+        self._open_calls: set[asyncio.Task[Any]] = set()
+        self.failures: dict[str, str] = {}
+        self._session_locks: defaultdict[tuple[AppName, str], asyncio.Lock] = defaultdict(
+            asyncio.Lock
+        )
+
+    @property
+    def app_names(self) -> tuple[AppName, ...]:
+        """Apps whose runner started; the others are in `failures`."""
+        return tuple(sorted(self._runners))
+
+    async def __aenter__(self) -> AdkRunnerGateway:
+        await self._stack.__aenter__()
+        try:
+            for app_name, app in self._apps.items():
+                try:
+                    runner = await self._stack.enter_async_context(InMemoryRunner(app=app))
+                except Exception as exc:
+                    self.failures[app_name.value] = _first_line(exc)
+                    continue
+                # `InMemoryRunner` does not take this `Runner` option as an argument.
+                runner.auto_create_session = True
+                self._runners[app_name] = runner
+        except BaseException:
+            await self._stack.aclose()
+            raise
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: Any,
+    ) -> None:
+        # Monty does not cancel the calls of a script that failed or timed out.
+        for task in self._open_calls:
+            task.cancel()
+        await asyncio.gather(*self._open_calls, return_exceptions=True)
+        await self._stack.__aexit__(exc_type, exc_val, exc_tb)
+
+    async def ask(
+        self,
+        app_name: AppName,
+        prompt: str,
+        session_id: str | None = None,
+    ) -> str:
+        """Invoke a registered standalone Google ADK App and return its final non-thought text."""
+        runner = self._runners.get(app_name)
+        if runner is None:
+            available = ", ".join(str(name) for name in sorted(self._runners)) or "<none>"
+            raise ValueError(f"Unknown ADK app '{app_name}'. Available: {available}")
+
+        sid = session_id or f"s_{uuid.uuid4().hex[:12]}"
+        lock = self._session_locks[app_name, sid]
+        task = asyncio.current_task()
+        assert task is not None
+        self._open_calls.add(task)
+
+        try:
+            # The timeout comes last, so time spent queued does not use up the call's budget.
+            async with lock, self._semaphore, asyncio.timeout(self._policy.call_timeout_secs):
+                message = types.Content(role="user", parts=[types.Part(text=prompt)])
+                last_final_text = ""
+
+                async with aclosing(
+                    runner.run_async(
+                        user_id="coding_agent",
+                        session_id=sid,
+                        new_message=message,
+                    )
+                ) as agen:
+                    async for event in agen:
+                        if event.error_code:
+                            detail = event.error_message or "Unknown ADK model error"
+                            raise RuntimeError(
+                                f"ADK app '{app_name}' failed [{event.error_code}]: {detail}"
+                            )
+                        if not event.is_final_response():
+                            continue
+                        reason = event.finish_reason
+                        if reason is not None and reason not in _COMPLETE_FINISH_REASONS:
+                            raise RuntimeError(
+                                f"ADK app '{app_name}' stopped before it finished its reply "
+                                f"[{reason.value}]."
+                            )
+                        if event.content and event.content.parts:
+                            text = "\n".join(
+                                p.text for p in event.content.parts if p.text and not p.thought
+                            )
+                            if text.strip():
+                                last_final_text = text
+
+                if not last_final_text:
+                    raise RuntimeError(f"ADK app '{app_name}' returned no text.")
+                return last_final_text
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"ADK app '{app_name}' timed out after {self._policy.call_timeout_secs}s."
+            ) from exc
+        except RuntimeError as exc:
+            scrubbed = redact(str(exc), self._redact_secrets)
+            if scrubbed != str(exc):
+                raise RuntimeError(scrubbed) from None
+            raise
+        except Exception as exc:
+            detail = redact(str(exc), self._redact_secrets)
+            raise RuntimeError(
+                f"ADK app '{app_name}' raised {type(exc).__name__}: {detail}"
+            ) from None
+        finally:
+            self._open_calls.discard(task)

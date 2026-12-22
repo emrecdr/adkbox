@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "adkbox"
+version = "0.1.0"
+description = "Multi-app standalone Google ADK with a sandboxed script runner (Sandbox Mode) for Copilot and Gemini"
+requires-python = ">=3.12"
+dependencies = [
+    "google-adk>=2.0",
+    "pydantic-monty",
+    "python-dotenv",
+]
+
+[dependency-groups]
+dev = [
+    "pyrefly",
+    "pytest",
+    "pytest-asyncio",
+    "pyyaml>=6.0.5",
+    "ruff",
+    "types-pyyaml>=6.0.12.20261220",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["adk_apps", "agent_bridge", "src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "PIE", "PT", "RUF", "ASYNC", "PERF", "PLW1514"]
+# PLW1514 (explicit file encoding) is a preview rule: Windows does not open files as UTF-8 by default.
+preview = true
+explicit-preview-rules = true
+
+[tool.ruff.lint.isort]
+known-first-party = ["adk_apps", "agent_bridge", "src"]
+
+[tool.pyrefly]
+project-includes = ["adk_apps", "agent_bridge", "src", "tests"]
+python-version = "3.12"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+    "live: integration tests requiring a real GOOGLE_API_KEY and network access to Gemini",
+]

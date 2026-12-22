@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.13"]
+        include:
+          # The code must stay compatible with the lowest supported Python (requires-python).
+          - os: ubuntu-latest
+            python-version: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run --frozen ruff check .
+
+      - name: Format check
+        run: uv run --frozen ruff format --check .
+
+      - name: Type check
+        run: uv run --frozen pyrefly check
+
+      - name: Offline tests
+        run: uv run --frozen pytest -W error -m "not live"
+
+      # Runs the real CLI path (stdin, .env-free config, app discovery, Monty) without an API key.
+      - name: CLI smoke test
+        shell: bash
+        run: |
+          out=$(printf '%s\n' \
+            'from pathlib import Path' \
+            'print("SMOKE_OK", len(Path("/src/service.py").read_text()) > 0)' \
+            | uv run --frozen python -m agent_bridge.run_adk_sandbox)
+          echo "$out"
+          grep -q "SMOKE_OK True" <<< "$out"
+
+      # Windows PowerShell 5.1 pipes ASCII by default. This runs the documented way to keep other characters.
+      - name: Windows PowerShell 5.1 pipe test
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $OutputEncoding = [Text.Encoding]::UTF8
+          $script = 'print("PIPE_OK", "' + [char]0x20AC + '" == "\u20ac")'
+          $out = $script | .venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox
+          $out
+          if ($LASTEXITCODE -ne 0 -or "$out" -notmatch "PIPE_OK True") { exit 1 }
