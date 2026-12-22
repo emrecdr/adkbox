@@ -50,7 +50,7 @@ jobs:
         run: uv run --frozen pyrefly check
 
       - name: Offline tests
-        run: uv run --frozen pytest -W error -m "not live"
+        run: uv run --frozen pytest -W error
 
       # project-records.yml runs on Linux only. This also covers Windows and macOS.
       - name: Project records checker works

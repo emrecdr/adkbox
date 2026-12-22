@@ -1,8 +1,7 @@
 # Architecture
 
 <!-- The system as it is now, not how it got here. Change it in the pull request that changes a boundary.
-Stop at the container level. Do not describe classes, functions or columns: the code does that better.
-Does a design document exist already? Link to it, and delete each section below that it covers. -->
+Stop at the container level. Do not describe classes, functions or columns: the code does that better. -->
 
 ## Context
 

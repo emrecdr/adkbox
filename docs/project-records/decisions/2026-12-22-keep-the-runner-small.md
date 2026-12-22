@@ -42,3 +42,7 @@ Evidence: `_docs/adkbox_audit_and_roadmap.md` in commit `5ff014f`.
 ## Consequences
 
 Little code to maintain, and one command to learn. Agents must split very large jobs over several runs.
+
+## Updates
+
+- 2026-12-22: the setting for more read-only folders is built, see `2026-12-22-read-other-projects-through-a-setting`.

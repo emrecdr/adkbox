@@ -32,8 +32,6 @@ uv run adk run adk_apps/reviewer           # standalone terminal chat with one a
 - A change is done only when all four gates pass: `ruff check`, `ruff format --check`,
   `pyrefly check`, and `pytest -W error`.
 - `-W error` is deliberate. Any warning fails the suite.
-- Run the sandbox with `.venv/bin/python -m agent_bridge.run_adk_sandbox` and the script on
-  stdin, never with `uv run` (see `AGENTS.md`).
 
 ## Architecture
 
@@ -47,21 +45,19 @@ Three bounded contexts, each a flat set of modules:
   `src/service.py` contains a deliberate bug (`participants <= 0`, cent-remainder drift). Do not
   fix it unless asked: the docs and the live tests use it.
 
-Non-goals from `docs/project-records/VISION.md`: no MCP server, no A2A server, no `uvicorn` HTTP bridge, no
-DI container, no nested DDD package trees, no Docker.
-
 ### Sandbox run flow
 
 1. `run_adk_sandbox.main()` hides `google_adk` / `google_genai` logs unless `ADKBOX_DEBUG=1`,
    reads the script from stdin or from one `.py` path (an interactive terminal gets usage text and
    exit 2), and calls `run_script()`, the composition root.
 2. `run_script()` builds `ReadOnlyMount`s from `DEFAULT_READ_ONLY_MOUNTS` and a `SandboxRequest`
-   that lists the repo root as a forbidden root. `application.validate_sandbox_request()` runs
-   before `.env` loads or any ADK runner starts.
+   that lists the repo root as a forbidden root.
 3. An injected `gateway` (tests) is used as-is, and `.env` is never read. Otherwise the root
    loads `.env`, parses `HostCallPolicy` from `ADK_MAX_CONCURRENCY` / `ADK_CALL_TIMEOUT_SECS`
    and the script wall-clock limit from `ADK_SCRIPT_TIMEOUT_SECS`, adds the mounts from
-   `ADKBOX_EXTRA_MOUNTS` and validates all mounts again, calls `adk_adapter.discover_adk_apps()`, and opens `AdkRunnerGateway` (one `InMemoryRunner` per app).
+   `ADKBOX_EXTRA_MOUNTS`, and calls `application.validate_sandbox_request()` before any app loads.
+   Then it calls `adk_adapter.discover_adk_apps()` and opens `AdkRunnerGateway` (one `InMemoryRunner` per app).
+   `RunSandboxScriptUseCase.execute()` validates every request again, also with an injected gateway.
 4. `monty_adapter.MontySandboxAdapter` turns the gateway into a virtual `adk` module: one
    submodule per app, each with an `ask` function and a generated `.pyi` stub. `pydantic-monty`
    type-checks the script with `ty` against these stubs, then runs it within `SandboxQuota`

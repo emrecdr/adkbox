@@ -203,9 +203,6 @@ async def run_script(
         forbidden_roots=(repo_root,),
     )
 
-    if (error := validate_sandbox_request(request)) is not None:
-        return error
-
     if gateway is not None:
         return await use_case.execute(request, gateway)
 

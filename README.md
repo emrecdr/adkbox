@@ -362,10 +362,10 @@ ADKBOX_EXTRA_MOUNTS=/shop=C:\work\shop\src;/api=C:\work\api\src
 
 On macOS, write for example `/shop=/Users/me/work/shop/src`. Then ask Copilot: *"Use adkbox to review `/shop/orders.py`."* Scripts can read these folders, but never change them.
 
-- **Choose a source folder, not a whole project.** The runner refuses a folder that contains a `.env` or `.env.*` file at any depth. It does not detect other secret files, such as `*.pem`.
+- **Choose a source folder, not a whole project.** The runner refuses a folder that contains a `.env` or `.env.*` file at any depth (templates such as `.env.example` are allowed). It does not detect other secret files, such as `*.pem`.
 - **Your code goes to Google.** A script sends the text that it passes to `ask()` to the Gemini API. With a free key, Google can use this text to improve its products, and people can read it. Different rules apply to a key with active billing, and to users in the European Economic Area, Switzerland and the United Kingdom. Read [Google's terms](https://aistudio.google.com/docs/terms) before you send confidential code.
 
-To make a folder of this repository readable for everybody, append disjoint `(relative_host_dir, virtual_posix_path)` pairs (for example, `("tests", "/tests")`) to `DEFAULT_READ_ONLY_MOUNTS` in [`agent_bridge/run_adk_sandbox.py`](./agent_bridge/run_adk_sandbox.py). Never mount the repository root (`.`). `validate_disjoint_mounts` also refuses any directory that contains a `.env` or `.env.*` file at any depth (templates such as `.env.example` are allowed).
+To make a folder of this repository readable for everybody, append disjoint `(relative_host_dir, virtual_posix_path)` pairs (for example, `("tests", "/tests")`) to `DEFAULT_READ_ONLY_MOUNTS` in [`agent_bridge/run_adk_sandbox.py`](./agent_bridge/run_adk_sandbox.py). Never mount the repository root (`.`). The same rule for `.env` files applies.
 
 ---
 

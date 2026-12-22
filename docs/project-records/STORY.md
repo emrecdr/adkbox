@@ -22,7 +22,7 @@ Format:
 
 ## 2026-12-22: first phase on GitHub (1a0f996)
 - Where we stood: all gates passed on one Mac. Nothing had run on Windows.
-- What we set out to do: publish to a private repository, prove Windows and macOS in CI, and add these project records.
+- What we set out to do: publish to GitHub, prove Windows and macOS in CI, and add these project records.
 - What happened: CI passed on Windows, Linux and macOS. It found a self-test that failed only on Windows. An unstable test showed a real bug: a model call could start after the script had ended. GitHub often had no free Mac, so some runs show a cancelled macOS job.
 - What changed our mind: the apps could review only the sample code. The user can now add folders of other projects, see decision `2026-12-22-read-other-projects-through-a-setting`.
 - Where we stand now: no real Gemini answer and no real Copilot session on Windows is proven yet. Left for later: sessions that survive a run, an allowlist of apps, and a short console command. Details: `_docs/adkbox_audit_and_roadmap.md` in commit `5ff014f`.

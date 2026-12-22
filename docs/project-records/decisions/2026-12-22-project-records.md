@@ -31,3 +31,7 @@ Files spread over `docs/` and `scripts/` were considered only.
 ## Consequences
 
 Agents find earlier decisions and rejected options before they plan. Each important choice costs one short file, or two lines in a commit message. A person must read and accept each decision. If nobody reads the records, they become noise: then remove the folder.
+
+## Updates
+
+- 2026-12-22: the folder `_docs/` is removed. Its files stay readable in commit `5ff014f`.
