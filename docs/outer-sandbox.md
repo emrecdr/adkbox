@@ -25,7 +25,7 @@ These optional settings limit what the terminal commands of a coding agent can r
 }
 ```
 
-This sandbox can block folders outside the workspace. When you set `ADKBOX_EXTRA_MOUNTS`, add the same folders to `readonlyPaths`, on macOS and on Windows. In Copilot, `/sandbox policy` shows which paths the session can reach.
+This sandbox can block folders outside the workspace. When you set `ADKBOX_EXTRA_MOUNTS`, add the same folders to `readonlyPaths`, on macOS and on Windows. If a folder stays blocked, the runner stops with `[Mount Error]`. In Copilot, `/sandbox policy` shows which paths the session can reach.
 
 On macOS, this sandbox blocks the certificate service of the system. Gemini calls then fail with `OSStatus -26276`. Set `SSL_CERT_FILE=/etc/ssl/cert.pem` in `.env`.
 

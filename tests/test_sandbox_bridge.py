@@ -52,6 +52,15 @@ BRIDGE_DIR = REPO_ROOT / "agent_bridge"
 SRC_DIR = REPO_ROOT / "src"
 
 
+@pytest.fixture(autouse=True)
+def no_extra_mounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's own folders out of the tests: importing the apps loads the root `.env`.
+
+    A new process gets the empty value too, and `load_dotenv` does not replace it.
+    """
+    monkeypatch.setenv("ADKBOX_EXTRA_MOUNTS", "")
+
+
 class FakeAgentGateway:
     """Deterministic in-memory `AgentGatewayPort` fake requiring zero monkeypatching."""
 
@@ -798,6 +807,57 @@ async def test_extra_mounts_setting_refuses_a_folder_with_a_secret_file(
     assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
     assert "[Mount Error] Refusing to mount" in outcome.stderr
     assert outcome.stdout == ""
+
+
+async def test_quoted_extra_mounts_setting_keeps_a_path_with_a_comment_sign(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the quotes, `.env` ends the value before ` #`, and another folder is mounted."""
+    repo_root = tmp_path / "repo"
+    (repo_root / "src").mkdir(parents=True)
+    for name in ("shop", "shop #2"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "app.py").write_text(f"code of {name}", encoding="utf-8")
+    (repo_root / ".env").write_text(
+        f"ADKBOX_EXTRA_MOUNTS='/shop={tmp_path / 'shop #2'}'\n", encoding="utf-8"
+    )
+    monkeypatch.delenv("ADKBOX_EXTRA_MOUNTS")
+
+    outcome = await run_script(
+        "from pathlib import Path\nprint(Path('/shop/app.py').read_text())", repo_root=repo_root
+    )
+    assert outcome.stdout == "code of shop #2\n", outcome.stderr
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "missing",
+        "file",
+        pytest.param(
+            "denied",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="chmod denies no access here"),
+        ),
+    ],
+)
+async def test_a_folder_that_cannot_be_read_is_a_mount_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    repo_root = tmp_path / "repo"
+    (repo_root / "src").mkdir(parents=True)
+    folder = tmp_path / "shop"
+    if kind == "file":
+        folder.write_text("", encoding="utf-8")
+    elif kind == "denied":
+        folder.mkdir(mode=0)
+    monkeypatch.setenv("ADKBOX_EXTRA_MOUNTS", f"/shop={folder}")
+    try:
+        outcome = await run_script("print('nope')", repo_root=repo_root)
+    finally:
+        if kind == "denied":
+            folder.chmod(0o700)
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert f"[Mount Error] Cannot read the directory {folder.resolve()}" in outcome.stderr
 
 
 @pytest.mark.parametrize("value", ["/shop", "/shop=", "/shop=relative/folder", "shop={absolute}"])

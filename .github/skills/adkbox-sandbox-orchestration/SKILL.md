@@ -45,7 +45,7 @@ Always invoke the `.venv` Python interpreter directly (outer IDE/CLI sandboxes b
 - `from adk import reviewer, architect` (plus any additional valid app package discovered under `adk_apps/`).
 - `await <app>.ask(prompt: str, session_id: str | None = None) -> str` — type-checked with `ty` before execution.
 - Read-only `/src` mount: always use POSIX paths (`Path("/src/...")`), even on Windows.
-- Other projects: the user can add folders with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example `/shop=C:\work\shop\src`. Read them as `Path("/shop/...")`. Do not change this setting yourself: ask the user.
+- Other projects: the user can add folders with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example `/shop=C:\work\shop\src`. Read them as `Path("/shop/...")`. List a folder with `iterdir()`: for a wrong folder, `glob()` and `rglob()` return an empty list and no error. Do not change this setting yourself: ask the user.
 - The text of each `ask()` prompt goes to Google. Send only the files that the task needs.
 - `session_id` is ephemeral and scoped to a single script execution; keep follow-up turns in the same script.
 
@@ -147,7 +147,7 @@ print(f"## Reviewer\n{review}\n\n## Architect\n{design}")
 | `2` (`[TypeCheck Error]` / `[Syntax Error]`) | Script failed `ty` type-checking or parsing before any ADK call ran. Fix the script and rerun. |
 | `2` (`[Syntax Error]` with `The script is not UTF-8 text`) | The shell or editor saved the script in another encoding. Set `$OutputEncoding` as in section 1, or save the file as UTF-8. |
 | `2` (`Cannot read the script file` / `must end in .py` / `at most one script file`) | The script path is wrong. Pass one existing `.py` file. |
-| `2` (`[Mount Error]` / `[Configuration Error]`) | Invalid mount, forbidden root/ancestor or `.env` dir, malformed env var, or a `.env` that is not UTF-8. Stop and inform the user. |
+| `2` (`[Mount Error]` / `[Configuration Error]`) | Invalid or unreadable mount, forbidden root/ancestor or `.env` dir, malformed env var, or a `.env` that is not UTF-8. Stop and inform the user. |
 | `2` (`Pass Python code via stdin.` / `No script on stdin`) | The runner got no script. Pipe one in as shown in section 1. |
 | `1` (`[Sandbox Runtime Error]`) | The script or an `ask()` call failed. Read the error text; the rows below cover common causes. |
 | `1` (`Permission denied: '/...'`) | The path is outside the readable folders. Use a folder from the `Hint:` line, or ask the user to add one with `ADKBOX_EXTRA_MOUNTS`. |

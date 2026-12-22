@@ -360,7 +360,7 @@ By default, a script can read only the sample code in `/src`. Name the source fo
 ADKBOX_EXTRA_MOUNTS=/shop=C:\work\shop\src;/api=C:\work\api\src
 ```
 
-On macOS, write for example `/shop=/Users/me/work/shop/src`. Then ask Copilot: *"Use adkbox to review `/shop/orders.py`."* Scripts can read these folders, but never change them.
+On macOS, write for example `/shop=/Users/me/work/shop/src`. In a `.env` file, a space before `#` starts a comment. When a folder name contains them, put the whole value in single quotes: `'/shop=C:\work\shop #2\src'`. Without the quotes, the runner could read a different folder. Then ask Copilot: *"Use adkbox to review `/shop/orders.py`."* Scripts can read these folders, but never change them.
 
 - **Choose a source folder, not a whole project.** The runner refuses a folder that contains a `.env` or `.env.*` file at any depth (templates such as `.env.example` are allowed). It does not detect other secret files, such as `*.pem`.
 - **Your code goes to Google.** A script sends the text that it passes to `ask()` to the Gemini API. With a free key, Google can use this text to improve its products, and people can read it. Different rules apply to a key with active billing, and to users in the European Economic Area, Switzerland and the United Kingdom. Read [Google's terms](https://aistudio.google.com/docs/terms) before you send confidential code.
@@ -392,6 +392,6 @@ Run `git config core.hooksPath docs/project-records/tools` once in each new clon
 * **What do the sandbox runner exit codes mean?**
   * `0` — Script type-checked and executed cleanly.
   * `1` — Sandbox runtime error (e.g., blocked path outside the readable folders, memory/CPU/output cap exceeded, wall-clock timeout, or upstream ADK error).
-  * `2` — Pre-execution validation failure (empty `stdin`, no piped script, a wrong script path, a script or `.env` that is not UTF-8, `ty` static type-check failure, Python syntax error, a malformed setting in `.env`, a missing mount directory, or a mount that is not allowed, such as one that contains a `.env` file).
+  * `2` — Pre-execution validation failure (empty `stdin`, no piped script, a wrong script path, a script or `.env` that is not UTF-8, `ty` static type-check failure, Python syntax error, a malformed setting in `.env`, a mount directory that is missing or cannot be read, or a mount that is not allowed, such as one that contains a `.env` file).
 * **Why can't I `import httpx` or use `async with` inside a piped sandbox script?**
   `pydantic-monty` is a minimal Rust Python interpreter designed for safe orchestration. Use its built-in stdlib modules (`asyncio` (`gather`, `sleep`), `pathlib`, `json`, `re`, `csv`, `collections`, `dataclasses`, `itertools`, `functools`, `math`) inside piped scripts, and place rich third-party tools or SDK integrations inside standalone `adk_apps/<app>/` tools on the host.

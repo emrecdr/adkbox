@@ -13,7 +13,7 @@ Available pre-registered virtual modules (type-checked with `ty` before executio
 
 Mounted files:
 - Repository `src/` is mounted read-only at POSIX path `/src` (always use `pathlib.Path("/src/...")`, even on Windows).
-- The user can add source folders of other projects with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example as `/shop`. When a path is wrong, the `Hint:` line names the folders that a script can read. Do not change this setting yourself: ask the user.
+- The user can add source folders of other projects with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example as `/shop`. When a path is wrong, the `Hint:` line names the folders that a script can read. `glob()` and `rglob()` give no error for a wrong folder, only an empty list: list the folder with `iterdir()` first. Do not change this setting yourself: ask the user.
 - The text of each `ask()` prompt goes to Google. Send only the files that the task needs.
 
 Sandbox Python environment (`pydantic-monty`):
@@ -69,7 +69,7 @@ Before you plan or change code:
 
 Record a choice when you make it, not at the end:
 - A choice that is hard to reverse, crosses modules, or brings in a framework, a data store or an external service: use the `record-decision` skill.
-- A smaller choice that someone could question later, such as an ordinary library: write it in the pull request description, or in the commit message when there is no pull request.
+- A smaller choice that someone could question later, such as an ordinary library: write it in a commit message, and also in the pull request description when there is one. The check on `main` reads only commit messages.
   `Decision: retry webhooks five times`
   `Rejected: endless retry - one bad payload blocked the queue`
 - Code that looks wrong but is intentional: write the reason in a comment at that line.

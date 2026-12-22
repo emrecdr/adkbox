@@ -132,6 +132,7 @@ All project tests are in `tests/test_sandbox_bridge.py`. The records checker has
   `-W error` fails.
 - Use `monkeypatch` only for environment variables: the settings and API keys `run_adk_sandbox.py` reads, and
   `ADK_MODEL` / app `.env` handling in `adk_apps/`. Give each test a `tmp_path` root with no real `.env`, so `load_dotenv()` does not leak values into later tests.
+- The `no_extra_mounts` fixture empties `ADKBOX_EXTRA_MOUNTS` for every test, so your own folders do not reach the tests.
 - Mark network tests `@pytest.mark.live`, call `_require_live_api_key()`, and run the script with
   `_run_live_script()`. It uses a separate process, because ADK leaves its Gemini connection open and
   `-W error` would fail on that. The default run must stay offline: `addopts` in `pyproject.toml`

@@ -102,8 +102,13 @@ def validate_disjoint_mounts(
     resolved_forbidden = tuple(root.resolve() for root in forbidden_roots)
     resolved_items: list[tuple[Path, PurePosixPath]] = []
     for mount in mounts:
-        if not mount.host_dir.is_dir():
-            raise MountConfigurationError(f"Required directory does not exist: {mount.host_dir}")
+        # Listing also finds a folder that exists but that the system does not let us read.
+        try:
+            next(mount.host_dir.iterdir(), None)
+        except OSError as exc:
+            raise MountConfigurationError(
+                f"Cannot read the directory {mount.host_dir}: {exc.strerror}"
+            ) from exc
         if (secret_file := _find_secret_env_file(mount.host_dir)) is not None:
             raise MountConfigurationError(
                 f"Refusing to mount '{mount.host_dir}': it contains the secret file "

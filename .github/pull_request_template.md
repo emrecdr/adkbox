@@ -3,7 +3,8 @@
 ## Decisions
 
 <!--
-Small choices go here, one pair of lines for each. The squash merge keeps them in the git history.
+Small choices go here, one pair of lines for each. Write the same lines in a commit message:
+the check on `main` reads only commit messages.
 Decision: retry webhooks five times
 Rejected: endless retry - one bad payload blocked the queue
 
