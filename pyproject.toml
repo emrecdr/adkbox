@@ -48,6 +48,8 @@ python-version = "3.12"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Live tests use the network and the quota of the key. Start them with `-m live`.
+addopts = '-m "not live"'
 markers = [
     "live: integration tests requiring a real GOOGLE_API_KEY and network access to Gemini",
 ]

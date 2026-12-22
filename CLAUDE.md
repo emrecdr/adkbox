@@ -22,10 +22,9 @@ uv run ruff check .                        # lint
 uv run ruff format --check .               # format check (uv run ruff format . to fix)
 uv run pyrefly check                       # type check for this system
 uv run pyrefly check --python-platform windows   # type check for Windows from macOS
-uv run pytest -W error                     # full suite; live tests skip without a real key
+uv run pytest -W error                     # all offline tests; live tests need -m live
 uv run pytest -W error "tests/test_sandbox_bridge.py::test_syntax_error_returns_validation_error"
-uv run pytest -m "not live"                # offline tests only
-uv run pytest -m live                      # live Gemini tests (needs GOOGLE_API_KEY in .env)
+uv run pytest -m live                      # live Gemini tests (needs GOOGLE_API_KEY in .env, uses its quota)
 uv run adk web adk_apps                    # standalone ADK web UI for all apps
 uv run adk run adk_apps/reviewer           # standalone terminal chat with one app
 ```
@@ -98,8 +97,9 @@ DI container, no nested DDD package trees, no Docker.
 - TLS certificates are the Gemini client's choice: the operating system's store, or the PEM file
   in `SSL_CERT_FILE`. Do not patch `ssl` (for example with `truststore`): that ignores `SSL_CERT_FILE`.
 - An app whose runner cannot start goes to `failures`; the other apps still work.
-- When the script ends, calls that are still open are cancelled before the apps close. Monty does
-  not cancel them, and queued model calls would still cost money.
+- When the script ends, calls that are still open are cancelled before the apps close, and new calls
+  are refused. Monty does not cancel open calls and can still deliver a new one, and each model call
+  would cost money.
 - Error messages are scrubbed of the `GOOGLE_API_KEY` / `GEMINI_API_KEY` values.
 - `ask()` returns the last final, non-thought text of the turn. It raises when the model stopped
   early (for example `MAX_TOKENS`) or returned no text.
@@ -136,8 +136,10 @@ All project tests are in `tests/test_sandbox_bridge.py`. The records checker has
   `-W error` fails.
 - Use `monkeypatch` only for environment variables: the settings and API keys `run_adk_sandbox.py` reads, and
   `ADK_MODEL` / app `.env` handling in `adk_apps/`. Give each test a `tmp_path` root with no real `.env`, so `load_dotenv()` does not leak values into later tests.
-- Mark network tests `@pytest.mark.live` and call `_require_live_api_key()`. The default run
-  must stay offline.
+- Mark network tests `@pytest.mark.live`, call `_require_live_api_key()`, and run the script with
+  `_run_live_script()`. It uses a separate process, because ADK leaves its Gemini connection open and
+  `-W error` would fail on that. The default run must stay offline: `addopts` in `pyproject.toml`
+  leaves the live tests out.
 - Tests that call `configure_sdk_logging` use the `restore_sdk_loggers` fixture, so the global
   logger state does not leak into later tests.
 

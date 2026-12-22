@@ -628,6 +628,16 @@ async def test_open_calls_stop_when_the_script_ends() -> None:
     assert len(model.history_lengths) == calls_when_script_ended
 
 
+async def test_a_call_that_arrives_after_the_script_ended_starts_no_model_call() -> None:
+    """Monty can deliver one more call after the gateway cancelled the open ones."""
+    model = DeterministicFakeLlm(model="late")
+    async with AdkRunnerGateway({AppName("reviewer"): build_reviewer_app(model=model)}) as gateway:
+        pass
+    with pytest.raises(RuntimeError, match="after the script ended"):
+        await gateway.ask(AppName("reviewer"), "late prompt")
+    assert model.history_lengths == ()
+
+
 async def test_time_spent_queued_does_not_use_up_the_call_timeout() -> None:
     apps = {
         AppName("reviewer"): build_reviewer_app(
@@ -1086,19 +1096,25 @@ async def test_a_wrong_setting_is_named_in_the_error(
     assert f"[Configuration Error] {name} must be a positive" in outcome.stderr
 
 
-def _run_python(*args: str, stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+def _run_python(
+    *args: str, stdin: bytes = b"", timeout_secs: float = 60
+) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         [sys.executable, *args],
         input=stdin,
         capture_output=True,
         cwd=REPO_ROOT,
-        timeout=60,
+        timeout=timeout_secs,
         check=False,
     )
 
 
-def _run_cli(*args: str, stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
-    return _run_python("-m", "agent_bridge.run_adk_sandbox", *args, stdin=stdin)
+def _run_cli(
+    *args: str, stdin: bytes = b"", timeout_secs: float = 60
+) -> subprocess.CompletedProcess[bytes]:
+    return _run_python(
+        "-m", "agent_bridge.run_adk_sandbox", *args, stdin=stdin, timeout_secs=timeout_secs
+    )
 
 
 @pytest.mark.parametrize("encoding", ["utf-16", "cp1252"])
@@ -1225,8 +1241,19 @@ def _require_live_api_key() -> None:
         pytest.skip("Set a real GOOGLE_API_KEY in .env or environment to run live Gemini tests.")
 
 
+def _run_live_script(script: str) -> str:
+    """Run a script through the real command, in its own process, and return its output.
+
+    ADK keeps the Gemini connection open until the process ends. Inside the pytest process,
+    `-W error` turns that open connection into a failure.
+    """
+    done = _run_cli(stdin=script.encode("utf-8"), timeout_secs=300)
+    assert done.returncode == ExitStatus.OK, done.stderr.decode("utf-8")
+    return done.stdout.decode("utf-8")
+
+
 @pytest.mark.live
-async def test_live_single_app_review_of_mounted_src() -> None:
+def test_live_single_app_review_of_mounted_src() -> None:
     _require_live_api_key()
     script = """
 from pathlib import Path
@@ -1236,14 +1263,10 @@ code_text = Path("/src/service.py").read_text()
 reply = await reviewer.ask(f"Identify the main edge case in this use case:\\n{code_text}")
 print(reply)
 """
-    outcome = await run_script(script, repo_root=REPO_ROOT)
-    assert outcome.exit_code == ExitStatus.OK, outcome.stderr
-    assert outcome.stdout.strip()
+    assert _run_live_script(script).strip()
 
 
 @pytest.mark.live
-async def test_live_multi_app_parallel_and_chained_pipeline() -> None:
+def test_live_multi_app_parallel_and_chained_pipeline() -> None:
     _require_live_api_key()
-    outcome = await run_script(_PIPELINE_SCRIPT, repo_root=REPO_ROOT)
-    assert outcome.exit_code == ExitStatus.OK, outcome.stderr
-    assert "|" in outcome.stdout
+    assert "|" in _run_live_script(_PIPELINE_SCRIPT)

@@ -116,6 +116,7 @@ class AdkRunnerGateway:
         self._stack = AsyncExitStack()
         self._runners: dict[AppName, InMemoryRunner] = {}
         self._open_calls: set[asyncio.Task[Any]] = set()
+        self._closing = False
         self.failures: dict[str, str] = {}
         self._session_locks: defaultdict[tuple[AppName, str], asyncio.Lock] = defaultdict(
             asyncio.Lock
@@ -150,6 +151,8 @@ class AdkRunnerGateway:
         exc_tb: Any,
     ) -> None:
         # Monty does not cancel the calls of a script that failed or timed out.
+        # It can also deliver one more call after this point, so `ask` refuses new ones.
+        self._closing = True
         for task in self._open_calls:
             task.cancel()
         await asyncio.gather(*self._open_calls, return_exceptions=True)
@@ -162,6 +165,8 @@ class AdkRunnerGateway:
         session_id: str | None = None,
     ) -> str:
         """Invoke a registered standalone Google ADK App and return its final non-thought text."""
+        if self._closing:
+            raise RuntimeError(f"ADK app '{app_name}' was called after the script ended.")
         runner = self._runners.get(app_name)
         if runner is None:
             available = ", ".join(str(name) for name in sorted(self._runners)) or "<none>"

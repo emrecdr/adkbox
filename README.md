@@ -51,7 +51,7 @@ uv sync
 uv run pytest
 ```
 
-All tests should pass in a few seconds, with the live Gemini tests skipped—confirming your Python environment, `pydantic-monty` Rust worker, static type-checker (`ty`), `/src` read-only mount confinement, and architectural boundaries all work out of the box.
+All tests should pass in a few seconds. The live Gemini tests do not run by default. This confirms that your Python environment, `pydantic-monty` Rust worker, static type-checker (`ty`), `/src` read-only mount confinement, and architectural boundaries all work out of the box.
 
 ### 2. Configure Your Gemini API Key (For Live Calls)
 
@@ -137,7 +137,7 @@ Keep the first line. Windows PowerShell 5.1 pipes ASCII by default and turns eve
 
 **Any system, from a file:** save the script as a UTF-8 `.py` file and pass its path, for example `.venv/bin/python -m agent_bridge.run_adk_sandbox review.py`.
 
-Once `.env` is configured, you can also run the automated live Gemini integration tests directly:
+Once `.env` is configured, you can also run the automated live Gemini integration tests. They use the quota of your key:
 
 ```bash
 uv run pytest -m live
@@ -366,9 +366,8 @@ Run `git config core.hooksPath docs/project-records/tools` once in each new clon
 | `uv run ruff check .`          | Lint all Python files (rules are in `pyproject.toml`) |
 | `uv run ruff format --check .` | Verify consistent code formatting                                                                                                       |
 | `uv run pyrefly check`         | Run static type-checking (`Python 3.12+` compatibility)                                                                               |
-| `uv run pytest -W error`         | Run all offline tests treating warnings as errors (auto-skips `@pytest.mark.live` if no API key)                                        |
-| `uv run pytest -m "not live"`  | Run strictly offline unit, AST-boundary, and sandbox tests                                                                              |
-| `uv run pytest -m live`        | Run live end-to-end Gemini Sandbox Mode integration tests                                                                               |
+| `uv run pytest -W error`         | Run all offline tests treating warnings as errors                                                                                       |
+| `uv run pytest -m live`        | Run the live end-to-end Gemini tests (needs `GOOGLE_API_KEY`, uses its quota)                                                           |
 | `python3 docs/project-records/tools/records.py check` | Check the project records (Windows: `python`) |
 | `uv run adk web adk_apps`      | Start standalone Google ADK Developer Web UI                                                                                            |
 
