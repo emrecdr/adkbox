@@ -209,13 +209,13 @@ This repository ships ready-to-use VS Code GitHub Copilot customizations for bot
 * **Skills you start yourself (type `/` in Copilot Chat):**
   * `/adkbox-review` — Run `reviewer` and `architect` in parallel against `/src/...` and chain a minimal fix plan.
   * `/adkbox-new-app` — Scaffold, register in `AGENTS.md`, and verify a new standalone Google ADK app.
-  * `/adkbox-verify` — Run Ruff, Pyrefly, `pytest -W error`, CLI smoke checks, ADK `AgentLoader`, and the spec's JSON settings blocks.
+  * `/adkbox-verify` — Run Ruff, Pyrefly, `pytest -W error`, CLI smoke checks, ADK `AgentLoader`, and the JSON settings blocks in `docs/outer-sandbox.md`.
 * **On-Demand Skills (loaded automatically or via `/<skill-name>`):**
   * [`adkbox-sandbox-orchestration`](./.github/skills/adkbox-sandbox-orchestration/SKILL.md) — Sandbox script recipes, `pydantic-monty` rules, exit-code recovery, and untrusted-output safety.
   * [`adkbox-app-and-bridge-dev`](./.github/skills/adkbox-app-and-bridge-dev/SKILL.md) — App scaffolding templates, flat Hexagonal import rules, mount safety, and verification workflows.
 * **Always-On & Path-Scoped Instructions:**
   * [`.github/copilot-instructions.md`](./.github/copilot-instructions.md) — Repo-wide baseline linking canonical `AGENTS.md`.
-  * `.github/instructions/*.instructions.md` — Auto-applied rules scoped to `adk_apps/**`, `agent_bridge/**`, `src/**`, `tests/**`, and `_docs/**`.
+  * `.github/instructions/*.instructions.md` — Auto-applied rules scoped to `adk_apps/**`, `agent_bridge/**`, `src/**`, `tests/**`, `docs/**`, and `_docs/**`.
 
 ### Example prompts
 
@@ -253,7 +253,7 @@ Exit codes Copilot will see:
 ### Optional: VS Code agent sandbox (defense in depth)
 
 * **Inner sandbox (`pydantic-monty`):** isolates every piped sandbox script from `.env`, `os.environ`, third-party packages and network sockets automatically.
-* **Outer sandbox (VS Code agent sandbox):** set `"chat.agent.sandbox.enabled": "on"` to restrict what *any* agent terminal command can access, for example blocking `~/.ssh`, `~/.aws`, `~/.config/gcloud` and limiting outbound domains to `generativelanguage.googleapis.com`. Copy-paste macOS and Windows templates, including the optional `chat.agent.sandbox.credentials.envVars` secret-masking proxy, are in the **Outer Sandboxing** section of [`_docs/adkbox_spec.md`](./_docs/adkbox_spec.md). Run `/sandbox policy` in Copilot Chat to check the active policy.
+* **Outer sandbox (VS Code agent sandbox):** set `"chat.agent.sandbox.enabled": "on"` to restrict what *any* agent terminal command can access, for example blocking `~/.ssh`, `~/.aws`, `~/.config/gcloud` and limiting outbound domains to `generativelanguage.googleapis.com`. Copy-paste macOS and Windows templates, including the optional `chat.agent.sandbox.credentials.envVars` secret-masking proxy, are in [`docs/outer-sandbox.md`](./docs/outer-sandbox.md). Run `/sandbox policy` in Copilot Chat to check the active policy.
 
 ### Troubleshooting in VS Code
 
@@ -288,7 +288,7 @@ Gemini Code Assist's agent mode reads [`GEMINI.md`](./GEMINI.md), which imports 
 
 ## Using ADK Box with Gemini CLI
 
-Run `gemini` from the repository root. Run `/memory show` to confirm the `AGENTS.md` instructions are loaded, then use the same "Use adkbox …" prompts. Enable Gemini CLI's own sandbox with the settings in the **Outer Sandboxing** section of [`_docs/adkbox_spec.md`](./_docs/adkbox_spec.md).
+Run `gemini` from the repository root. Run `/memory show` to confirm the `AGENTS.md` instructions are loaded, then use the same "Use adkbox …" prompts. Enable Gemini CLI's own sandbox with the settings in [`docs/outer-sandbox.md`](./docs/outer-sandbox.md).
 
 ---
 
@@ -327,7 +327,10 @@ The codebase applies a **lean, flat blend of Hexagonal (Ports & Adapters), Clean
 │   └── adapters.py                 # InMemoryInvoiceRepository adapter
 ├── tests/
 │   └── test_sandbox_bridge.py      # Offline AST boundary, DDD invariant, FakeAgentGateway & live tests
-└── _docs/
+├── docs/
+│   ├── outer-sandbox.md            # Optional VS Code & Gemini CLI sandbox settings
+│   └── project-records/            # Vision, hard rules, architecture, story, decisions & lessons
+└── _docs/                          # Temporary files from the first development phase
     ├── adkbox_spec.md              # Architecture, security model & outer-sandbox settings
     └── adkbox_audit_and_roadmap.md # Validated architecture, product & competitive audit
 ```
@@ -353,6 +356,8 @@ Append disjoint `(relative_host_dir, virtual_posix_path)` pairs (for example, `(
 ---
 
 ## Quality Gates & Useful Commands
+
+Run `git config core.hooksPath docs/project-records/tools` once in each new clone. Git then checks the project records before each commit.
 
 | Command                          | Purpose                                                                                                                                 |
 | :------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------- |

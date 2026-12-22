@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+@AGENTS.md
+
 ## Source of truth
 
 - `AGENTS.md` is canonical for Sandbox Mode usage (how to call `reviewer` / `architect`) and for the
@@ -46,7 +48,7 @@ Three bounded contexts, each a flat set of modules:
   `src/service.py` contains a deliberate bug (`participants <= 0`, cent-remainder drift). Do not
   fix it unless asked: the docs and the live tests use it.
 
-Non-goals from `_docs/adkbox_spec.md`: no MCP server, no A2A server, no `uvicorn` HTTP bridge, no
+Non-goals from `docs/project-records/VISION.md`: no MCP server, no A2A server, no `uvicorn` HTTP bridge, no
 DI container, no nested DDD package trees, no Docker.
 
 ### Sandbox run flow
@@ -140,7 +142,7 @@ All tests are in `tests/test_sandbox_bridge.py`.
 
 ## Keep in sync
 
-- `_docs/adkbox_spec.md` is a design document. It links to source files and does not copy them.
+- `docs/project-records/ARCHITECTURE.md` is the design document. It does not copy the code.
   Update it when the architecture, security model, or sandbox limits change.
 - When an error header, limit, or setting changes, update `AGENTS.md`, `README.md`, and
   `.github/skills/adkbox-sandbox-orchestration/SKILL.md` together.

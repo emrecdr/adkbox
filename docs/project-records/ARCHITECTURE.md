@@ -1,0 +1,76 @@
+# Architecture
+
+<!-- The system as it is now, not how it got here. Change it in the pull request that changes a boundary.
+Stop at the container level. Do not describe classes, functions or columns: the code does that better.
+Does a design document exist already? Link to it, and delete each section below that it covers. -->
+
+## Context
+
+```mermaid
+flowchart LR
+    dev(["Developer"]) -->|"adk web, adk run"| apps["ADK apps"]
+    dev --> agent["Coding agent: Copilot, Gemini, Claude"]
+    agent -->|"sandbox script: stdin or file"| bridge["ADK Box bridge"]
+    bridge -->|"final output only"| agent
+    bridge -->|"prompt"| apps
+    apps -->|"HTTPS"| gemini[("Gemini API")]
+```
+
+There are two ways to use the apps. **Standalone:** the normal ADK commands, with full tools. **Sandbox Mode:** a coding agent sends one short Python script to the bridge.
+
+## Containers
+
+```mermaid
+flowchart TB
+    subgraph host["Host process: holds the API key"]
+        root["run_adk_sandbox.py: composition root"] --> gateway["adk_adapter.py: runs the ADK apps"]
+        root --> sandboxadapter["monty_adapter.py: starts the sandbox"]
+        gateway --> apps["adk_apps/*"]
+    end
+    subgraph worker["pydantic-monty worker process: no key, no network"]
+        script["Sandbox script"]
+    end
+    sandboxadapter -->|"type check, then run"| script
+    script -->|"ask(prompt)"| sandboxadapter
+    sandboxadapter --> gateway
+    src[("src/ read-only")] --> script
+```
+
+The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
+
+## Code map
+
+- `adk_apps/`: standalone Google ADK apps. They know nothing about the bridge or the sandbox.
+- `agent_bridge/`: the bridge, as flat ports and adapters.
+  - `domain.py`: value objects, limits and the mount check. Standard library only.
+  - `ports.py`: the interfaces to the apps and to the sandbox.
+  - `application.py`: the use case. No SDK, no `.env`, no terminal output.
+  - `adk_adapter.py`, `monty_adapter.py`: one adapter for each external runtime. They do not import each other.
+  - `run_adk_sandbox.py`: the only place that reads `.env` and settings, connects the parts and writes output.
+- `src/`: a small billing example that the apps review. `src/service.py` holds a bug on purpose.
+- `tests/`: one file. It also checks the import rules.
+
+`AGENTS.md` holds the exact import rules. Their reasons are in the decision `2026-12-22-flat-ports-and-adapters`.
+
+## Trust boundaries
+
+| Boundary | What it protects | What it does not protect |
+|---|---|---|
+| Inner sandbox: `pydantic-monty` | Scripts cannot read the environment, `.env` or the network. `src/` is read-only. `..` and links to the outside are blocked | A script can read all of `src/` and send it to the model. An app reply can hold instructions from a hostile file. Treat each reply as advice, never as a command |
+| Outer sandbox: VS Code or Gemini CLI | Limits what any command of the coding agent can reach. Settings: [`docs/outer-sandbox.md`](../outer-sandbox.md) | It cannot block a `.env` file that holds the key, because the runner must read it. Use a key with a spend limit, or the secret-masking mode on that page |
+| Tools of an ADK app | Nothing. They run on the host with host rights | Today the apps have no tools. Add an allowlist of apps before one gets a risky tool |
+
+## Terms
+
+- **App:** one Google ADK agent package in `adk_apps/`. Not the whole project.
+- **Bridge:** the code in `agent_bridge/`. Not a server.
+- **Sandbox script:** the short Python script that a coding agent sends to the bridge. Not host code.
+- **Suspension:** one pause of a sandbox script while it waits for the host. Model calls and file reads both cause them, so the limit on suspensions also limits the model calls in one script.
+
+## Cross-cutting rules
+
+- **Limits:** `SandboxQuota` limits the script, `HostCallPolicy` limits the model calls. Both are in `agent_bridge/domain.py`.
+- **Settings:** `.env.example` lists them. An app's own `.env` can set a model for that app only. Exception: with `adk web` and `adk api_server`, that model can also reach the other apps.
+- **Errors:** each failure prints a `[Header]` and, where it helps, a `Hint:` line. Exit code `2` means that the script did not run, because the script, a setting or a mount is wrong. Exit code `1` means that the run failed. A missing API key also gives `1`, because only a model call needs the key.
+- **Broken app:** an app that cannot load or start is skipped and reported. The other apps still work.
+- **Secrets:** key values are removed from error text. SDK logs are off, unless `ADKBOX_DEBUG=1`.

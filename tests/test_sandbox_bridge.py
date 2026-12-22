@@ -191,6 +191,7 @@ def _imported_targets(py_file: Path, package_name: str) -> set[str]:
     return targets
 
 
+# Guards RULE-001 in docs/project-records/HARD_RULES.md.
 def test_adk_apps_bounded_context_has_zero_bridge_src_or_monty_imports() -> None:
     forbidden = {"agent_bridge", "pydantic_monty", "src"}
     py_files = list(ADK_APPS_DIR.rglob("*.py"))
@@ -727,6 +728,7 @@ async def test_mounting_the_repo_root_or_its_parent_is_refused(
     assert "[Mount Error] Refusing to mount forbidden root" in outcome.stderr
 
 
+# Guards RULE-003 in docs/project-records/HARD_RULES.md.
 async def test_nested_secret_env_file_blocks_mount_but_env_templates_do_not(
     tmp_path: Path,
 ) -> None:
@@ -906,6 +908,7 @@ async def test_syntax_error_returns_validation_error() -> None:
     )
 
 
+# Guards RULE-002 in docs/project-records/HARD_RULES.md.
 async def test_mount_traversal_blocks_dotenv_escape(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("GOOGLE_API_KEY=TOP_SECRET_VALUE\n", encoding="utf-8")
     src_dir = tmp_path / "src"
@@ -921,6 +924,22 @@ async def test_mount_traversal_blocks_dotenv_escape(tmp_path: Path) -> None:
     assert "[Sandbox Runtime Error]" in outcome.stderr
     assert "TOP_SECRET_VALUE" not in outcome.stdout
     assert "TOP_SECRET_VALUE" not in outcome.stderr
+
+
+# Guards RULE-002 in docs/project-records/HARD_RULES.md.
+@pytest.mark.parametrize(
+    "read_key", ['os.environ["GOOGLE_API_KEY"]', 'os.getenv("GOOGLE_API_KEY")']
+)
+async def test_script_cannot_read_the_api_key_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, read_key: str
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "TOP_SECRET_VALUE")
+
+    outcome = await run_script(f"import os\nprint({read_key})", gateway=FakeAgentGateway())
+
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "not supported in this environment" in outcome.stderr
+    assert "TOP_SECRET_VALUE" not in outcome.stdout + outcome.stderr
 
 
 async def test_no_double_print_when_printing_and_returning() -> None:

@@ -20,6 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # RULE-004: every change works on Windows and macOS.
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.13"]
         include:
@@ -50,6 +51,10 @@ jobs:
 
       - name: Offline tests
         run: uv run --frozen pytest -W error -m "not live"
+
+      # project-records.yml runs on Linux only. This also covers Windows and macOS.
+      - name: Project records checker works
+        run: uv run --frozen python docs/project-records/tools/selftest.py
 
       # Runs the real CLI path (stdin, .env-free config, app discovery, Monty) without an API key.
       - name: CLI smoke test

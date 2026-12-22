@@ -1,0 +1,83 @@
+# Outer sandbox settings
+
+These optional settings limit what the terminal commands of a coding agent can reach. They work together with the inner sandbox of ADK Box.
+
+## VS Code GitHub Copilot (User `settings.json` — do not commit absolute user paths)
+
+**macOS User `settings.json`:**
+```json
+{
+  "chat.agent.sandbox.enabled": "on",
+  "chat.agent.sandbox.allowUnsandboxedCommands": false,
+  "chat.agent.sandbox.network.allowNetwork": true,
+  "chat.agent.sandbox.network.allowedDomains": [
+    "generativelanguage.googleapis.com"
+  ],
+  "chat.agent.sandbox.fileSystem.userConfiguredPaths": {
+    "readwritePaths": [],
+    "readonlyPaths": [],
+    "deniedPaths": [
+      "/Users/<your-user>/.ssh",
+      "/Users/<your-user>/.aws",
+      "/Users/<your-user>/.config/gcloud"
+    ]
+  }
+}
+```
+
+On macOS, this sandbox blocks the certificate service of the system. Gemini calls then fail with `OSStatus -26276`. Set `SSL_CERT_FILE=/etc/ssl/cert.pem` in `.env`.
+
+**Windows 11 User `settings.json`:** *(Note: full terminal sandbox parity is supported in WSL2; native Windows host terminal sandboxing is experimental)*
+```json
+{
+  "chat.agent.sandbox.enabled": "on",
+  "chat.agent.sandbox.allowUnsandboxedCommands": false,
+  "chat.agent.sandbox.network.allowNetwork": true,
+  "chat.agent.sandbox.network.allowedDomains": [
+    "generativelanguage.googleapis.com"
+  ],
+  "chat.agent.sandbox.fileSystem.userConfiguredPaths": {
+    "readwritePaths": [],
+    "readonlyPaths": [],
+    "deniedPaths": [
+      "C:\\Users\\<your-user>\\.ssh",
+      "C:\\Users\\<your-user>\\.aws",
+      "C:\\Users\\<your-user>\\AppData\\Roaming\\gcloud"
+    ]
+  }
+}
+```
+
+**Optional Hardened Secret-Masking Mode (VS Code Copilot):** If you store `GOOGLE_API_KEY` in your host shell environment instead of `./.env` on disk, add the following to VS Code `settings.json` so outer-sandboxed processes only receive a placeholder token and VS Code's proxy injects the real key exclusively on HTTPS requests to `generativelanguage.googleapis.com`:
+```json
+{
+  "chat.agent.sandbox.credentials.envVars": {
+    "GOOGLE_API_KEY": {
+      "injectHosts": [
+        "generativelanguage.googleapis.com"
+      ]
+    }
+  }
+}
+```
+
+## Gemini CLI Outer Sandbox (`~/.gemini/settings.json` or `.gemini/settings.json`)
+
+Enable Gemini CLI's built-in execution sandbox (Seatbelt `sandbox-exec` on macOS; low-integrity sandbox on Windows) alongside `.geminiignore`:
+```json
+{
+  "context": {
+    "fileName": [
+      "GEMINI.md",
+      "AGENTS.md"
+    ],
+    "fileFiltering": {
+      "respectGeminiIgnore": true
+    }
+  },
+  "tools": {
+    "sandbox": true,
+    "sandboxNetworkAccess": true
+  }
+}
+```

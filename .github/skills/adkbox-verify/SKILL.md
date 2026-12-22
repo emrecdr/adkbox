@@ -19,6 +19,6 @@ Run ADK Box's full verification suite (do not modify source files unless the use
    - `from adk import reviewer\nawait reviewer.ask(123)` → exit `2` with `[TypeCheck Error]`
    - `from pathlib import Path\nPath("/src/../.env").read_text()` → exit `1` with `[Sandbox Runtime Error]`
 6. Standalone ADK loader check: `AgentLoader("adk_apps").list_agents()`.
-7. Settings check against [_docs/adkbox_spec.md](../../../_docs/adkbox_spec.md): confirm every ```` ```json ```` block parses cleanly with `json.loads`.
+7. Settings check against [docs/outer-sandbox.md](../../../docs/outer-sandbox.md): confirm every ```` ```json ```` block parses cleanly with `json.loads`.
 
 Report a concise pass/fail summary table with exact exit codes, test counts, and any failing diagnostic output.

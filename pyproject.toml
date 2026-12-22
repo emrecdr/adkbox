@@ -29,6 +29,7 @@ packages = ["adk_apps", "agent_bridge", "src"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+extend-exclude = ["docs/project-records"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "PIE", "PT", "RUF", "ASYNC", "PERF", "PLW1514"]

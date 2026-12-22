@@ -1,6 +1,6 @@
 ---
 name: adkbox-app-and-bridge-dev
-description: "Develop and extend ADK Box: scaffold new standalone Google ADK apps under adk_apps/, add read-only mounts, or evolve agent_bridge/ and src/ following flat Hexagonal, Clean Architecture, and Tactical DDD rules. Activate when creating new ADK apps, modifying bridge/sandbox code, adding tests, or updating _docs/adkbox_spec.md."
+description: "Develop and extend ADK Box: scaffold new standalone Google ADK apps under adk_apps/, add read-only mounts, or evolve agent_bridge/ and src/ following flat Hexagonal, Clean Architecture, and Tactical DDD rules. Activate when creating new ADK apps, modifying bridge/sandbox code, adding tests, or updating docs/project-records/ARCHITECTURE.md."
 ---
 
 # ADK Box App & Bridge Development
@@ -87,7 +87,7 @@ Use this skill when adding standalone Google ADK apps or evolving `agent_bridge/
    )
    ```
 
-   > **Note:** Keep `resolve_model`: a plain model string gets zero HTTP retries on `429`/`503` errors. Check current Gemini model availability before changing the default (see [_docs/adkbox_audit_and_roadmap.md](../../../_docs/adkbox_audit_and_roadmap.md) H9).
+   > **Note:** Keep `resolve_model`: a plain model string gets zero HTTP retries on `429`/`503` errors. Check current Gemini model availability before changing the default (see [docs/project-records/decisions/2026-12-22-default-model.md](../../../docs/project-records/decisions/2026-12-22-default-model.md)).
 
 4. **Update [AGENTS.md](../../../AGENTS.md):** Add `await <app_name>.ask(prompt: str, session_id: str | None = None) -> str` to the virtual module list (`GEMINI.md` inherits it automatically via `@./AGENTS.md`).
 5. **Verify dual discovery:**
@@ -127,4 +127,4 @@ Respect these import boundaries (AST tests verify the forbidden imports):
    - Read `/src/service.py` → exit `0`
    - `await reviewer.ask(123)` → exit `2` (`[TypeCheck Error]`)
    - `Path("/src/../.env").read_text()` → exit `1` (`[Sandbox Runtime Error]`)
-3. If the architecture, security model, or sandbox limits changed, update [_docs/adkbox_spec.md](../../../_docs/adkbox_spec.md). If an error header, limit, or setting changed, update `AGENTS.md`, `README.md`, `CLAUDE.md`, and the `adkbox-sandbox-orchestration` skill together.
+3. If the architecture, security model, or sandbox limits changed, update [docs/project-records/ARCHITECTURE.md](../../../docs/project-records/ARCHITECTURE.md). If an error header, limit, or setting changed, update `AGENTS.md`, `README.md`, `CLAUDE.md`, and the `adkbox-sandbox-orchestration` skill together.

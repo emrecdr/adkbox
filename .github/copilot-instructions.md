@@ -23,6 +23,13 @@ Canonical cross-agent instructions live in [AGENTS.md](../AGENTS.md). Treat it a
 - **Skills loaded on demand:** `adkbox-sandbox-orchestration` and `adkbox-app-and-bridge-dev`.
 - **No prompt files:** Copilot sessions do not run `.github/prompts/`. Add a skill instead.
 
+## Project Records
+
+`AGENTS.md` says when to read and write the records in `docs/project-records/`. When you review a pull request, report these two problems:
+
+- A change that breaks a hard rule, or goes against an accepted decision, in `docs/project-records/`.
+- A choice between real alternatives that has no decision record and no `Decision:` line.
+
 ## Quality Gates
 
 Before completing any code change, run and pass:
