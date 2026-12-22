@@ -92,7 +92,7 @@ class DocsTest(unittest.TestCase):
     def docs(self, *args, stdin="", **variables):
         env = dict({key: value for key, value in os.environ.items() if key != "PR_BODY"}, **variables)
         done = subprocess.run([sys.executable, TOOL, *args], cwd=self.root, input=stdin,
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, encoding="utf-8", env=env)
         self.assertNotIn("Traceback", done.stderr)
         return done.returncode, done.stdout + done.stderr
 

@@ -15,7 +15,7 @@ The first audit proposed a shared package and a new sandbox API. A second valida
 
 The validation report had errors too. The main example of its own proposal failed the type check.
 
-The trap came back during the fixes. A test with another HTTP client seemed to show that Gemini calls ignore the certificates of the system. We added `truststore`. The real Gemini client then showed that the fix was not needed, and that it ignored `SSL_CERT_FILE`. It was removed.
+The trap came back during the fixes. A test with another HTTP client seemed to show that Gemini calls ignore the certificates of the system. We added `truststore`. The real Gemini client then showed that `truststore` was not needed. `truststore` also ignored the `SSL_CERT_FILE` setting, so we removed it.
 
 ## Why
 

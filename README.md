@@ -209,10 +209,11 @@ This repository ships ready-to-use VS Code GitHub Copilot customizations for bot
 * **Skills you start yourself (type `/` in Copilot Chat):**
   * `/adkbox-review` — Run `reviewer` and `architect` in parallel against `/src/...` and chain a minimal fix plan.
   * `/adkbox-new-app` — Scaffold, register in `AGENTS.md`, and verify a new standalone Google ADK app.
-  * `/adkbox-verify` — Run Ruff, Pyrefly, `pytest -W error`, CLI smoke checks, ADK `AgentLoader`, and the JSON settings blocks in `docs/outer-sandbox.md`.
+  * `/adkbox-verify` — Run Ruff, Pyrefly, `pytest -W error`, CLI smoke checks, ADK `AgentLoader`, the JSON settings blocks in `docs/outer-sandbox.md`, and the project records check.
 * **On-Demand Skills (loaded automatically or via `/<skill-name>`):**
   * [`adkbox-sandbox-orchestration`](./.github/skills/adkbox-sandbox-orchestration/SKILL.md) — Sandbox script recipes, `pydantic-monty` rules, exit-code recovery, and untrusted-output safety.
   * [`adkbox-app-and-bridge-dev`](./.github/skills/adkbox-app-and-bridge-dev/SKILL.md) — App scaffolding templates, flat Hexagonal import rules, mount safety, and verification workflows.
+* **Project-Records Skills (`.agents/skills/`):** `record-decision`, `record-problem`, and `audit-records` write and check the files in [`docs/project-records/`](./docs/project-records/README.md).
 * **Always-On & Path-Scoped Instructions:**
   * [`.github/copilot-instructions.md`](./.github/copilot-instructions.md) — Repo-wide baseline linking canonical `AGENTS.md`.
   * `.github/instructions/*.instructions.md` — Auto-applied rules scoped to `adk_apps/**`, `agent_bridge/**`, `src/**`, `tests/**`, `docs/**`, and `_docs/**`.
@@ -247,7 +248,7 @@ PY
 Exit codes Copilot will see:
 
 * `0`: success.
-* `2`: Copilot's script failed validation or the type check. This is normal; Copilot should fix the script and rerun it.
+* `2`: Copilot's script failed validation or the type check. This is normal; Copilot should fix the script and rerun it. For `[Mount Error]` or `[Configuration Error]`, fix the mount or the setting in `.env` yourself.
 * `1`: runtime error. Read the `[Header]` and the `Hint:` line, for example `[Sandbox Runtime Error]`, `[Output Limit Exceeded]`, or `[Script Timeout]`.
 
 ### Optional: VS Code agent sandbox (defense in depth)
@@ -303,7 +304,11 @@ The codebase applies a **lean, flat blend of Hexagonal (Ports & Adapters), Clean
 │   ├── instructions/               # Path-scoped rules (adk_apps, agent_bridge/src, tests/docs)
 │   ├── skills/                     # On-demand skills, plus /adkbox-review, /adkbox-new-app, /adkbox-verify
 │   ├── agents/                     # Custom agents (adkbox-runner, adkbox-developer)
-│   └── workflows/                  # CI on macOS, Windows & Linux; setup for Copilot's cloud agent
+│   ├── hooks/                      # Shows the project records to Copilot while it works
+│   ├── pull_request_template.md    # Asks for the decisions in a change
+│   └── workflows/                  # CI on macOS, Windows & Linux; records check; setup for Copilot's cloud agent
+├── .agents/skills/                 # Project-records skills for all agents
+├── .claude/                        # Claude Code hooks, and a link to .agents/skills
 ├── AGENTS.md                       # Canonical Sandbox Mode & architecture rules (Copilot & Gemini)
 ├── CLAUDE.md                       # Claude Code guidance: commands, run flow, test & sync rules
 ├── GEMINI.md                       # Imports @./AGENTS.md for zero-drift Gemini support
@@ -330,9 +335,7 @@ The codebase applies a **lean, flat blend of Hexagonal (Ports & Adapters), Clean
 ├── docs/
 │   ├── outer-sandbox.md            # Optional VS Code & Gemini CLI sandbox settings
 │   └── project-records/            # Vision, hard rules, architecture, story, decisions & lessons
-└── _docs/                          # Temporary files from the first development phase
-    ├── adkbox_spec.md              # Architecture, security model & outer-sandbox settings
-    └── adkbox_audit_and_roadmap.md # Validated architecture, product & competitive audit
+└── _docs/                          # Temporary files from the first development phase, not updated
 ```
 
 All inward dependency rules (`adapters -> application/service -> ports -> domain`, plus zero coupling from `adk_apps/` to `agent_bridge/` or `src/`) are mechanically enforced by AST tests in [`tests/test_sandbox_bridge.py`](./tests/test_sandbox_bridge.py).
@@ -367,6 +370,7 @@ Run `git config core.hooksPath docs/project-records/tools` once in each new clon
 | `uv run pytest -W error`         | Run all offline tests treating warnings as errors (auto-skips `@pytest.mark.live` if no API key)                                        |
 | `uv run pytest -m "not live"`  | Run strictly offline unit, AST-boundary, and sandbox tests                                                                              |
 | `uv run pytest -m live`        | Run live end-to-end Gemini Sandbox Mode integration tests                                                                               |
+| `python3 docs/project-records/tools/records.py check` | Check the project records (Windows: `python`) |
 | `uv run adk web adk_apps`      | Start standalone Google ADK Developer Web UI                                                                                            |
 
 ---

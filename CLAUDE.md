@@ -126,7 +126,8 @@ DI container, no nested DDD package trees, no Docker.
 
 ## Tests
 
-All tests are in `tests/test_sandbox_bridge.py`.
+All project tests are in `tests/test_sandbox_bridge.py`. The records checker has its own self-test:
+`python3 docs/project-records/tools/selftest.py`. CI runs it on every system.
 
 - AST tests enforce the import rules in `AGENTS.md`. A forbidden import fails the suite.
 - To run the real Monty sandbox offline, pass `FakeAgentGateway` as `run_script(..., gateway=...)`.
@@ -144,11 +145,13 @@ All tests are in `tests/test_sandbox_bridge.py`.
 
 - `docs/project-records/ARCHITECTURE.md` is the design document. It does not copy the code.
   Update it when the architecture, security model, or sandbox limits change.
-- When an error header, limit, or setting changes, update `AGENTS.md`, `README.md`, and
+- When an error header, limit, or setting changes, update `AGENTS.md`, `README.md`, this file, and
   `.github/skills/adkbox-sandbox-orchestration/SKILL.md` together.
-- `.github/skills/` holds all Copilot workflows. Copilot sessions do not run prompt files, and they
+- `.github/skills/` holds the ADK Box workflows for Copilot. `.agents/skills/` holds the project-records
+  skills for all agents; `.claude/skills` links to it. Copilot sessions do not run prompt files, and they
   do not support `handoffs` or `argument-hint` in agent files.
-- `ruff format --check` also checks Python code blocks inside Markdown files.
+- `ruff format --check` also checks Python code blocks inside Markdown files, except in
+  `docs/project-records/`, which Ruff skips.
 - To add or rename an app, add its `ask` signature to `AGENTS.md`. Check standalone discovery with
   `.venv/bin/python -c 'from google.adk.cli.utils.agent_loader import AgentLoader; print(AgentLoader("adk_apps").list_agents())'`.
 - To add a mount, append a disjoint `(host_dir, "/virtual_path")` pair to

@@ -151,6 +151,7 @@ print(f"## Reviewer\n{review}\n\n## Architect\n{design}")
 | `1` (`timed out after ...s`) | One `ask()` call passed its time limit. Ask for a shorter answer, or wrap calls as in Recipe E. |
 | `1` (`suspension limit 100 exceeded`) | Too many `ask()` calls or file reads; all replies are lost. Make at most 45 parallel calls or split the work across runs. |
 | `1` (`[Sandbox Error]`) | The sandbox did not start, for example because antivirus software blocks it. Do not change the script. Tell the user. |
+| `1` (`[Boundary Conversion Error]` / `[Sandbox Worker Crash]`) | Rare. A value could not leave the sandbox, or the sandbox process stopped. Simplify the script and rerun it once. If it fails again, tell the user. |
 | `1` (`[Output Limit Exceeded]`) | Printed more than `64 KiB`; only the head and tail of the output are returned. Distill/summarize inside Python before calling `print(...)`. |
 | `1` (`[Script Timeout]`) | The script ran past the wall-clock limit. Make fewer sequential calls, or ask the user to raise `ADK_SCRIPT_TIMEOUT_SECS`. |
 | stderr `[App Skipped] <app>: ...` | That app failed to load or start and is missing from `adk`; the other apps work. Do not import it. Tell the user. |

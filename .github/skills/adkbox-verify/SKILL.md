@@ -1,6 +1,6 @@
 ---
 name: adkbox-verify
-description: "Run the complete ADK Box verification suite: Ruff, Pyrefly, Pytest -W error, CLI sandbox smoke checks, ADK AgentLoader, and spec JSON settings."
+description: "Run the complete ADK Box verification suite: Ruff, Pyrefly, Pytest -W error, CLI sandbox smoke checks, ADK AgentLoader, outer sandbox JSON settings, and the project records check."
 argument-hint: "[optional scope or focus]"
 disable-model-invocation: true
 ---
@@ -20,5 +20,6 @@ Run ADK Box's full verification suite (do not modify source files unless the use
    - `from pathlib import Path\nPath("/src/../.env").read_text()` → exit `1` with `[Sandbox Runtime Error]`
 6. Standalone ADK loader check: `AgentLoader("adk_apps").list_agents()`.
 7. Settings check against [docs/outer-sandbox.md](../../../docs/outer-sandbox.md): confirm every ```` ```json ```` block parses cleanly with `json.loads`.
+8. Project records check: `python3 docs/project-records/tools/records.py check` (Windows: `python`).
 
 Report a concise pass/fail summary table with exact exit codes, test counts, and any failing diagnostic output.
