@@ -820,9 +820,20 @@ def test_mount_guard_finds_secret_files_in_any_folder_and_letter_case(
 
 
 @pytest.mark.parametrize(
-    "name", [".env.example", "environment.py", "credentials.py", "id_rsa.pub", "keys.py", "env.ts"]
+    "name",
+    [
+        ".env.example",
+        "environment.py",
+        "credentials.py",
+        "id_rsa.pub",
+        "keys.py",
+        "env.ts",
+        "cacert.pem",
+    ],
 )
-def test_mount_guard_accepts_templates_and_normal_source_files(tmp_path: Path, name: str) -> None:
+def test_mount_guard_accepts_templates_public_certificates_and_source_files(
+    tmp_path: Path, name: str
+) -> None:
     (tmp_path / name).write_text("x = 1\n", encoding="utf-8")
     validate_disjoint_mounts((ReadOnlyMount(host_dir=tmp_path, virtual_path="/code"),))
 

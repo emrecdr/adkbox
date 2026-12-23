@@ -9,7 +9,11 @@ from enum import IntEnum
 from pathlib import Path, PurePosixPath
 
 _VALID_APP_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
-_ENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template", ".env.dist"})
+# These names match a pattern below but hold no secret. `cacert.pem` has public certificates, and
+# most Python environments contain it.
+_ALLOWED_FILE_NAMES = frozenset(
+    {".env.example", ".env.sample", ".env.template", ".env.dist", "cacert.pem"}
+)
 # File names that hold secrets by convention, in lower case. A script could send them to a model.
 _SECRET_FILE_PATTERNS = (
     ".env",
@@ -108,9 +112,9 @@ class ReadOnlyMount:
 
 
 def _is_secret_file(name: str) -> bool:
-    """Match secret files in any letter case, except templates such as `.env.example`."""
+    """Match secret files in any letter case, except the names in `_ALLOWED_FILE_NAMES`."""
     name = name.casefold()
-    return name not in _ENV_TEMPLATES and _SECRET_FILE_RE.match(name) is not None
+    return name not in _ALLOWED_FILE_NAMES and _SECRET_FILE_RE.match(name) is not None
 
 
 def _find_secret_file(root: Path) -> Path | None:

@@ -182,5 +182,5 @@ counting in `evals/`. The records checker has its own self-test:
   append a disjoint `(host_dir, "/virtual_path")` pair to `DEFAULT_READ_ONLY_MOUNTS`. For both,
   `validate_disjoint_mounts` rejects the repo root and its ancestors,
   overlapping mounts, and directories that contain a secret file at any depth.
-  `_SECRET_FILE_PATTERNS` in `agent_bridge/domain.py` lists the names (templates such as `.env.example`
-  are allowed).
+  `_SECRET_FILE_PATTERNS` in `agent_bridge/domain.py` lists the names (`_ALLOWED_FILE_NAMES`, such as
+  `.env.example` and the public `cacert.pem`, are allowed).
