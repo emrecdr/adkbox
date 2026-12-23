@@ -132,7 +132,8 @@ Three folders support them:
   each app. Otherwise `load_dotenv` would keep the empty value and ignore the key in `.env`.
 - Each app's `resolve_model()` wraps Gemini model names in `Gemini(retry_options=...)` for
   bounded HTTP retries. Without it, google-genai makes one attempt and a `429` fails the call. The
-  waits add up to about half a minute, which is enough for most quotas per minute.
+  waits add up to about half a minute, which is enough for a short overload of Gemini. A free key
+  allows few requests per minute, and the retries count too, so a call can still end in a `429`.
   Keep it in new apps (template in `.github/skills/adkbox-app-and-bridge-dev/SKILL.md`).
 
 ### Host code conventions

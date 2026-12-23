@@ -46,7 +46,7 @@ Use this skill when adding standalone Google ADK apps or evolving `agent_bridge/
    load_dotenv(_APP_DIR.parents[1] / ".env")
 
    MODEL_NAME = _APP_ENV.get("ADK_MODEL") or os.getenv("ADK_MODEL") or "gemini-3.8-flash"
-   # Waits about half a minute in total, so a call survives a quota per minute.
+   # Waits about half a minute in total: enough for a short overload, not for every quota per minute.
    _RETRY_OPTIONS = types.HttpRetryOptions(attempts=6, initial_delay=1.0, max_delay=16.0)
 
 

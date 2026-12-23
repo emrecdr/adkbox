@@ -298,7 +298,8 @@ def test_gemini_model_names_get_bounded_retries(agent_module: ModuleType, name: 
     assert isinstance(model, Gemini)
     assert model.model == "gemini-3.8-flash"
     assert model.retry_options is not None
-    # The waits double from `initial_delay`. A quota per minute needs about half a minute in total.
+    # The waits double from `initial_delay`. They must outlast a short overload of Gemini, and leave
+    # enough of the time limit for the answer.
     options = model.retry_options
     assert options.attempts is not None
     assert options.initial_delay is not None
