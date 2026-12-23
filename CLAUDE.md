@@ -25,6 +25,7 @@ uv run pyrefly check --python-platform windows   # type check for Windows from m
 uv run pytest -W error                     # all offline tests; live tests need -m live
 uv run pytest -W error "tests/test_sandbox_bridge.py::test_syntax_error_returns_validation_error"
 uv run pytest -m live                      # live Gemini tests (needs GOOGLE_API_KEY in .env, uses its quota)
+uv run python -m evals.review_quality      # count the known bugs that the reviewer finds (one real model call)
 uv run adk web adk_apps                    # standalone ADK web UI for all apps
 uv run adk run adk_apps/reviewer           # standalone terminal chat with one app
 ```
@@ -45,11 +46,23 @@ Three bounded contexts, each a flat set of modules:
   `src/service.py` contains a deliberate bug (`participants <= 0`, cent-remainder drift). Do not
   fix it unless asked: the docs and the live tests use it.
 
+Three folders support them:
+
+- `recipes/review.py`: the ready-made review script. It runs inside the sandbox, so Pyrefly does not
+  check it: `ty` does, in `tests/test_review_script.py`. It accepts a finding only when the quoted code
+  is in the file.
+- `evals/`: samples with known bugs, and a counter for what `reviewer` finds. Run it before and after
+  a change of the reviewer instruction or the model. The samples must not name their bugs.
+- `docs/personal-skill/`: the skill that a user installs for all projects. It starts the runner with
+  `-I`. Without it, Python imports modules from the project that is open, outside the sandbox. On
+  Windows it also sets `NoDefaultCurrentDirectoryInExePath`, or `cmd` starts a `git.bat` from there.
+
 ### Sandbox run flow
 
 1. `run_adk_sandbox.main()` hides `google_adk` / `google_genai` logs unless `ADKBOX_DEBUG=1`,
-   reads the script from stdin or from one `.py` path (an interactive terminal gets usage text and
-   exit 2), and calls `run_script()`, the composition root.
+   reads the script from stdin or from a `.py` path (an interactive terminal gets usage text and
+   exit 2), and calls `run_script()`, the composition root. Text after the path becomes `args`. Stdin
+   becomes `piped_text` only when `args` has a `-`: a terminal can keep an unused pipe open forever.
 2. `run_script()` builds `ReadOnlyMount`s from `DEFAULT_READ_ONLY_MOUNTS` and a `SandboxRequest`
    that lists the repo root as a forbidden root.
 3. An injected `gateway` (tests) is used as-is, and `.env` is never read. Otherwise the root
@@ -62,15 +75,17 @@ Three bounded contexts, each a flat set of modules:
    submodule per app, each with an `ask` function and a generated `.pyi` stub. `pydantic-monty`
    type-checks the script with `ty` against these stubs, then runs it within `SandboxQuota`
    limits. Each `adk.<app>.ask()` call crosses back to the host, so the API key never enters
-   the sandbox.
+   the sandbox. A second virtual module, `adkbox`, holds `args` and `piped_text`.
 5. Monty exceptions map to `ExitStatus`: syntax and type-check errors give `VALIDATION_ERROR`,
    all others give `RUNTIME_ERROR`. Each failure prints a `[Header]` and, where useful, a
    `Hint:` line. Output printed before a failure is kept; on `[Output Limit Exceeded]` only its
    head and tail are kept. A script past `SandboxQuota.max_wall_duration_secs` ends as
    `[Script Timeout]`. The script's return value is printed only when the script printed nothing.
+   After a failure, `[Unprinted Replies]` shows the paid replies that stdout lacks, shortened.
 6. `run_script()` prepends one `[App Skipped] <app>: <error>` line per app that failed to load or start and
    an `[App Cleanup Failed]` line when an app fails to shut down (the exit code does not change),
-   and appends a `.env` setup hint when the error says no API key was provided.
+   and appends a `.env` setup hint when the error says no API key was provided. The last lines are
+   `[Usage] <app>: ...`, one per app that the script called.
 
 ### App discovery (`discover_adk_apps`)
 
@@ -88,6 +103,12 @@ Three bounded contexts, each a flat set of modules:
 
 - Every call uses `user_id="coding_agent"`. A call without `session_id` gets a random one.
   Sessions live only for one script run.
+- `HostCallPolicy.max_calls` bounds the calls of one script. `SandboxQuota.max_suspensions` is a
+  separate, higher limit, so that a script can read hundreds of files.
+- `usage` adds up the tokens of each model answer, also of an answer that ends in an error.
+- A `RESOURCE_EXHAUSTED` error gets a hint in the error text itself, so a script that catches the error
+  shows it too. `PerDay` in the quota name means that a rerun cannot help:
+  the gateway then also refuses the calls of that app that still wait.
 - A global semaphore, a lock per (app, session), and a per-call timeout bound each call.
   The timeout starts after the lock and semaphore are acquired, so queue time does not count.
 - TLS certificates are the Gemini client's choice: the operating system's store, or the PEM file
@@ -98,7 +119,8 @@ Three bounded contexts, each a flat set of modules:
   would cost money.
 - Error messages are scrubbed of the `GOOGLE_API_KEY` / `GEMINI_API_KEY` values.
 - `ask()` returns the last final, non-thought text of the turn. It raises when the model stopped
-  early (for example `MAX_TOKENS`) or returned no text.
+  early (for example `MAX_TOKENS`) or returned no text. The error holds the start of a reply that
+  was cut off.
 
 ### Apps and models
 
@@ -109,7 +131,8 @@ Three bounded contexts, each a flat set of modules:
 - An empty `GOOGLE_API_KEY` / `GEMINI_API_KEY` in the shell counts as not set, in the runner and in
   each app. Otherwise `load_dotenv` would keep the empty value and ignore the key in `.env`.
 - Each app's `resolve_model()` wraps Gemini model names in `Gemini(retry_options=...)` for
-  bounded HTTP retries. Without it, google-genai makes one attempt and a `429` fails the call.
+  bounded HTTP retries. Without it, google-genai makes one attempt and a `429` fails the call. The
+  waits add up to about half a minute, which is enough for most quotas per minute.
   Keep it in new apps (template in `.github/skills/adkbox-app-and-bridge-dev/SKILL.md`).
 
 ### Host code conventions
@@ -122,7 +145,9 @@ Three bounded contexts, each a flat set of modules:
 
 ## Tests
 
-All project tests are in `tests/test_sandbox_bridge.py`. The records checker has its own self-test:
+The bridge tests are in `tests/test_sandbox_bridge.py`. `tests/test_review_script.py` runs the review
+script and the documented install command of the personal skill. `tests/test_review_quality.py` checks the
+counting in `evals/`. The records checker has its own self-test:
 `python3 docs/project-records/tools/selftest.py`. CI runs it on every system.
 
 - AST tests enforce the import rules in `AGENTS.md`. A forbidden import fails the suite.
@@ -132,7 +157,7 @@ All project tests are in `tests/test_sandbox_bridge.py`. The records checker has
   `-W error` fails.
 - Use `monkeypatch` only for environment variables: the settings and API keys `run_adk_sandbox.py` reads, and
   `ADK_MODEL` / app `.env` handling in `adk_apps/`. Give each test a `tmp_path` root with no real `.env`, so `load_dotenv()` does not leak values into later tests.
-- The `no_extra_mounts` fixture empties `ADKBOX_EXTRA_MOUNTS` for every test, so your own folders do not reach the tests.
+- The `no_extra_mounts` fixture in `tests/conftest.py` empties `ADKBOX_EXTRA_MOUNTS` for every test, so your own folders do not reach the tests.
 - Mark network tests `@pytest.mark.live`, call `_require_live_api_key()`, and run the script with
   `_run_live_script()`. It uses a separate process, because ADK leaves its Gemini connection open and
   `-W error` would fail on that. The default run must stay offline: `addopts` in `pyproject.toml`
@@ -156,5 +181,6 @@ All project tests are in `tests/test_sandbox_bridge.py`. The records checker has
 - To read another project, the user sets `ADKBOX_EXTRA_MOUNTS` in `.env`. To add a mount for everybody,
   append a disjoint `(host_dir, "/virtual_path")` pair to `DEFAULT_READ_ONLY_MOUNTS`. For both,
   `validate_disjoint_mounts` rejects the repo root and its ancestors,
-  overlapping mounts, and directories that contain a `.env` or `.env.*` file at any depth
-  (templates such as `.env.example` are allowed).
+  overlapping mounts, and directories that contain a secret file at any depth.
+  `_SECRET_FILE_PATTERNS` in `agent_bridge/domain.py` lists the names (templates such as `.env.example`
+  are allowed).

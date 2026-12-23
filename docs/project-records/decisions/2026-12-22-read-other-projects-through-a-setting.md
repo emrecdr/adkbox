@@ -28,3 +28,7 @@ Both were considered only. The auto-approve rule in the README also matches the 
 ## Consequences
 
 The apps can review real projects. More private code can reach Google, so the README links the terms for free and paid keys. The runner still detects only `.env` files as secret, not key files such as `*.pem`. An agent that can edit files could change `.env` itself: `AGENTS.md` forbids it, but no check enforces it. We notice a wrong choice when users ask for a command option, or when a secret file was readable.
+
+## Updates
+
+- 2026-12-23: the runner now refuses more names of secret files, such as `*.pem` and `credentials.json`. The user approved this change of RULE-003.

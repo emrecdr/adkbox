@@ -1,12 +1,27 @@
 # ADK Box (`adkbox`)
 
-Run multiple standalone **Google ADK** agent applications locally—and let **VS Code GitHub Copilot** or **Gemini CLI / Gemini Code Assist** orchestrate them concurrently inside a type-checked Rust sandbox (`pydantic-monty`) with **zero MCP servers, zero A2A servers, and zero HTTP bridge processes**.
+**A second opinion from Gemini on your code, inside the coding agent you already use. Plus your own review apps.**
+
+GitHub Copilot, Gemini CLI or Claude Code runs one local command. The `reviewer` app sends your change to Gemini. ADK Box checks that each quoted line is really in your code, and returns a short list. Example output:
+
+```text
+$ git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -
+Confirmed findings: 1. Files reviewed: 1.
+[HIGH] src/service.py:25 A participant count of 0 raises ZeroDivisionError
+  Code: amount=total.amount / Decimal(participants),
+  Fix: Refuse a participant count below 1
+```
+
+- **Another model looks at your code.** Gemini can see a bug that the agent that wrote the code does not see.
+- **Works in all your projects.** [Install one skill](#review-your-own-projects), then say *"use adkbox to review my changes"*.
+- **Add your own apps.** Each folder in `adk_apps/` is a normal Google ADK app. It also runs alone with `adk web` and `adk run`.
+- **Nothing runs in the background.** There are no MCP servers, no A2A servers and no containers. Scripts run in a type-checked Rust sandbox (`pydantic-monty`) that never sees your API key.
 
 ---
 
 ## Why This Project Exists
 
-AI coding agents often waste context tokens and latency passing large intermediate payloads across multiple tool calls or background protocol servers. This repository gives you **two complementary ways** to use the exact same Google ADK agents from day one on **macOS** and **Windows**:
+AI coding agents often waste context tokens and latency passing large intermediate payloads across multiple tool calls or background protocol servers. This repository gives you two ways to use the same Google ADK agents, on **macOS** and **Windows**:
 
 1. **Mode A — Standalone Google ADK (`adk_apps/`):** Develop, debug, and run each ADK app independently with standard ADK commands (`adk web`, `adk run`, `adk api_server`), full toolsets, sub-agents, workflow graphs, and `App`-level plugins.
 2. **Mode B — Sandbox Mode (`agent_bridge/`):** Copilot and Gemini pipe a short Python script into a local sandboxed runner. Inside the sandbox, the script can read `/src` and the folders you add, read-only, fan out parallel calls across multiple ADK apps (`await asyncio.gather(...)`), chain/filter outputs in Python, and `print(...)` only the distilled answer back into chat context—while `GOOGLE_API_KEY` never enters the sandbox worker.
@@ -23,8 +38,8 @@ Mode B (Sandbox Mode for Copilot & Gemini)
   agent_bridge/run_adk_sandbox.py  (Host Composition Root — holds GOOGLE_API_KEY)
     ├── Inner Sandbox: pydantic-monty Rust worker
     │     • Static type-check (`ty`) before execution
-    │     • 32 MB RAM, 5s CPU, 100 recursion, 100 suspensions, 64 KiB output cap,
-    │       600 s wall-clock limit per script
+    │     • 32 MB RAM, 5s CPU, 100 recursion, 1,000 suspensions, 50 model
+    │       calls, 64 KiB output cap, 600 s wall-clock limit per script
     │     • Read-only `/src` and the folders you add (`cap_std` traversal-proof);
     │       NO env, NO network
     └── Host RPC: await reviewer.ask(...) / await architect.ask(...)
@@ -95,7 +110,15 @@ uv run adk run adk_apps/reviewer
 
 ### 4. Try Mode B: Sandbox Mode from Your Terminal
 
-Pipe a short Python script that reads `/src/service.py` inside `pydantic-monty`, fans out to `reviewer` and `architect` concurrently, chains the review into a fix plan, and prints only the final summary:
+Review the sample code with the ready-made script. `src/service.py` contains a bug on purpose:
+
+```bash
+.venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py /src
+```
+
+On Windows, start the line with `.venv\Scripts\python.exe`. The last line, `[Usage]`, shows the model calls and tokens of the run.
+
+You can also write your own script. This one asks `reviewer` and `architect` at the same time, chains their answers into a fix plan, and prints only the plan:
 
 **macOS (zsh/bash):**
 
@@ -106,12 +129,11 @@ from pathlib import Path
 from adk import architect, reviewer
 
 code_text = Path("/src/service.py").read_text()
-review, status = await asyncio.gather(
-    reviewer.ask(f"List bugs in 1 line:\n{code_text}"),
-    architect.ask("Reply with only the word READY."),
+bugs, design = await asyncio.gather(
+    reviewer.ask(f"{code_text}\n\nList the bugs in 1 line."),
+    architect.ask(f"{code_text}\n\nName the weakest boundary in 1 line."),
 )
-plan = await architect.ask(f"Propose a 1-sentence domain-layer fix for: {review}")
-print(f"{status.strip()} | {plan.strip()}")
+print(await architect.ask(f"{bugs}\n{design}\n\nPropose a 1-sentence fix for each point."))
 PY
 ```
 
@@ -125,18 +147,17 @@ from pathlib import Path
 from adk import architect, reviewer
 
 code_text = Path("/src/service.py").read_text()
-review, status = await asyncio.gather(
-    reviewer.ask(f"List bugs in 1 line:\n{code_text}"),
-    architect.ask("Reply with only the word READY."),
+bugs, design = await asyncio.gather(
+    reviewer.ask(f"{code_text}\n\nList the bugs in 1 line."),
+    architect.ask(f"{code_text}\n\nName the weakest boundary in 1 line."),
 )
-plan = await architect.ask(f"Propose a 1-sentence domain-layer fix for: {review}")
-print(f"{status.strip()} | {plan.strip()}")
+print(await architect.ask(f"{bugs}\n{design}\n\nPropose a 1-sentence fix for each point."))
 '@ | .venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox
 ```
 
 Keep the first line. Windows PowerShell 5.1 pipes ASCII by default and turns every other character of your script into `?`, with no error.
 
-**Any system, from a file:** save the script as a UTF-8 `.py` file and pass its path, for example `.venv/bin/python -m agent_bridge.run_adk_sandbox review.py`.
+**Any system, from a file:** save the script as a UTF-8 `.py` file and pass its path, for example `.venv/bin/python -m agent_bridge.run_adk_sandbox my_script.py`. Text after the path reaches the script as `args`, and a `-` gives it the piped text as `piped_text`. Import both from `adkbox`; [`recipes/review.py`](./recipes/review.py) shows how.
 
 Once `.env` is configured, you can also run the automated live Gemini integration tests. They use the quota of your key:
 
@@ -154,7 +175,7 @@ In VS Code you don't run the sandbox commands yourself. You ask Copilot in chat,
 
 1. You ask Copilot something like *"Use adkbox to review `/src/service.py`."*
 2. Copilot reads [`AGENTS.md`](./AGENTS.md), which tells it how to call the runner and which ADK apps exist.
-3. Copilot writes a Python script and runs it in the terminal, e.g. `.venv/bin/python -m agent_bridge.run_adk_sandbox <<'PY' … PY`.
+3. For a review, Copilot runs the ready-made `recipes/review.py`. For other tasks, it writes a Python script and runs it, e.g. `.venv/bin/python -m agent_bridge.run_adk_sandbox <<'PY' … PY`.
 4. The script runs inside the sandbox, calls `reviewer` / `architect`, and prints only the final answer.
 5. Copilot reads that output and answers you in chat.
 
@@ -183,22 +204,22 @@ You should see:
 By default Copilot asks before every terminal command. You have two options:
 
 * **Click Allow each time.** This is the safest option, because you see every script before it runs.
-* **Auto-approve only the ADK Box runner.** Add this to your **user** `settings.json`. Copilot sessions do not read this rule from the workspace `.vscode/settings.json`:
+* **Auto-approve only the ADK Box runner with a saved script.** Add this to your **user** `settings.json`. Copilot sessions do not read this rule from the workspace `.vscode/settings.json`:
 
   ```jsonc
   {
     "chat.tools.terminal.autoApprove": {
       // macOS / Linux
-      "/^\\.venv/bin/python -m agent_bridge\\.run_adk_sandbox\\b/": true,
+      "/^\\.venv/bin/python -m agent_bridge\\.run_adk_sandbox [\\w./-]+\\.py( [\\w/][\\w./-]*)*$/": true,
       // Windows (PowerShell)
-      "/^\\.venv\\\\Scripts\\\\python\\.exe -m agent_bridge\\.run_adk_sandbox\\b/": true
+      "/^\\.venv\\\\Scripts\\\\python\\.exe -m agent_bridge\\.run_adk_sandbox [\\w.:\\\\/-]+\\.py( [\\w/][\\w.:\\\\/-]*)*$/": true
     }
   }
   ```
 
-  VS Code checks each sub-command separately, so anything chained with `&&`, `;` or `|` still asks for approval. Keep the `^` at the start of each rule. Without it, a harmful command that only mentions the runner is approved too.
+  These rules match only a saved `.py` script with plain arguments, for example `recipes/review.py /src/service.py`. Tell Copilot to save its script as a UTF-8 `.py` file and to pass the path. A piped script, a piped diff, `< FILE` and `$(...)` still ask for approval. Keep it so: VS Code approves some commands that read files by default, and such a command can send any file through a pipe. Keep the `^` and the `$` in each rule. Without them, a harmful command that only mentions the runner is approved too.
 
-  On Windows, VS Code always asks when a command sets a variable, and the documented pipe sets `$OutputEncoding`. To use the rule there, tell Copilot to save the script as a UTF-8 `.py` file and pass its path. If VS Code still prompts, just click **Allow**. Approving this runner is relatively low-risk because the script runs inside the sandbox: no environment variables, no network, read-only access to `/src` and the folders you add, and CPU, memory and output limits. **Never** auto-approve everything (`"/.*/": true`).
+  Approving this runner is relatively low-risk because the script runs inside the sandbox: no environment variables, no network, read-only access to `/src` and the folders you add, and CPU, memory and output limits. One risk stays: a script can contain text that the agent already read, and it can send this text to Google. **Never** auto-approve everything (`"/.*/": true`).
 
 ### Built-in Copilot Agents & Skills (`.github/`)
 
@@ -208,7 +229,7 @@ This repository ships ready-to-use VS Code GitHub Copilot customizations for bot
   * **`adkbox-runner`** — Read-only + terminal-execute specialist that orchestrates `reviewer` and `architect` in Sandbox Mode without editing workspace files.
   * **`adkbox-developer`** — Full engineering specialist for scaffolding new `adk_apps/*`, evolving `agent_bridge/` / `src/`, writing offline tests, and running the quality gates.
 * **Skills you start yourself (type `/` in Copilot Chat):**
-  * `/adkbox-review` — Run `reviewer` and `architect` in parallel on code in `/src` or in a folder you added, and chain a minimal fix plan.
+  * `/adkbox-review` — Review your uncommitted changes, or code in `/src` or in a folder you added.
   * `/adkbox-new-app` — Scaffold, register in `AGENTS.md`, and verify a new standalone Google ADK app.
   * `/adkbox-verify` — Run Ruff, Pyrefly, `pytest -W error`, CLI smoke checks, ADK `AgentLoader`, the JSON settings blocks in `docs/outer-sandbox.md`, and the project records check.
 * **On-Demand Skills (loaded automatically or via `/<skill-name>`):**
@@ -221,7 +242,8 @@ This repository ships ready-to-use VS Code GitHub Copilot customizations for bot
 
 ### Example prompts
 
-* *"Use adkbox to run the `reviewer` app on `/src/service.py` and list edge cases and missing domain invariants."*
+* *"Use adkbox to review my uncommitted changes."*
+* *"Use adkbox to run the `reviewer` app on `/src/service.py` and list the edge cases."*
 * *"Use adkbox to run `reviewer` and `architect` in parallel on `/src/domain.py` and `/src/service.py`, then propose a minimal fix."*
 * *"Use adkbox: ask `reviewer` for bugs in `/src/service.py`, pass its answer to `architect` for a 3-step refactoring plan, and print only the plan."*
 
@@ -240,7 +262,7 @@ from pathlib import Path
 from adk import reviewer
 
 code_text = Path("/src/service.py").read_text()
-print(await reviewer.ask(f"List edge cases in 3 bullets:\n{code_text}"))
+print(await reviewer.ask(f"{code_text}\n\nList edge cases in 3 bullets."))
 PY
 - participants <= 0 raises ZeroDivisionError or yields a negative share
 - ...
@@ -274,16 +296,20 @@ Exit codes Copilot will see:
 | `uv sync` fails to build `pydantic-monty` on a Windows ARM laptop | That package has no Windows ARM version. Run `uv sync --python cpython-3.13-windows-x86_64` to use x64 Python. |
 | `uv sync` gets `403` from `files.pythonhosted.org`       | Your network allows only a company package index. Set `UV_DEFAULT_INDEX` to its URL and run `uv sync`. Do not commit the `uv.lock` changes this makes. |
 | `No script on stdin` with usage text                    | The runner was started without a piped script. Ask Copilot to pipe the script (heredoc `<<'PY' … PY` on macOS, a here-string piped with `\|` on Windows). |
-| `suspension limit 100 exceeded`                         | The script made too many `ask()` calls or file operations. A call costs one suspension, or two inside `asyncio.gather`. Each file operation costs one. Ask Copilot to make at most 45 parallel calls or split the work across runs. |
+| `at most 50 model calls`                                 | The script made too many `ask()` calls. Ask Copilot to split the work across runs. |
+| `suspension limit 1000 exceeded`                        | The script made too many file operations. Ask Copilot to name a smaller folder. |
+| `429` or `[RESOURCE_EXHAUSTED]`                         | A quota or a spending limit of your key is reached. The `Hint:` line says which one: a quota per minute returns after one minute, and a daily quota returns at midnight Pacific time. You change a spending limit in Google AI Studio. A free key has a small daily quota. A key with active billing has a larger one. |
+| `[Mount Error]` with `it contains the secret file`      | A folder in `ADKBOX_EXTRA_MOUNTS` holds a file such as `.env`, `*.pem` or `credentials.json`. Name a source folder without it. |
+| `[Unprinted Replies]`                                   | The script failed after it got these replies. They are paid. Copilot should use them instead of asking again. |
 | `Permission denied: '/…'`                               | The script used a path outside the readable folders. The `Hint:` line names them. Add your own folder with [`ADKBOX_EXTRA_MOUNTS`](#review-your-own-projects). |
 | `[Output Limit Exceeded]`                               | The script printed more than 64 KiB; only the head and tail are shown. Ask Copilot to print a short summary instead. |
 | `[Script Timeout]`                                      | The script ran longer than the wall-clock limit (`ADK_SCRIPT_TIMEOUT_SECS` in `.env`, default 600 s). Ask Copilot to make fewer sequential calls, or raise the limit. |
 | `[Sandbox Error]` with `failed to spawn`                 | The sandbox program did not start. Check that antivirus software or an outer sandbox does not block it, then run `uv sync` in a normal terminal. |
 | `[App Skipped] <app>: …`                                | That app failed to load or start: its `agent.py` raised an error, defines no valid `app` / `root_agent`, or has a wrong plugin setup. The other apps still work. Fix the app, then check it with `uv run adk run adk_apps/<app>`. |
 | `[App Cleanup Failed] …`                                | An app raised an error while it shut down, after the script ended. The script's output and exit code are still valid, so do not rerun it. Fix the app's plugin or toolset. |
-| You need the full ADK logs                              | ADK and GenAI logs are hidden by default. Start the runner with `ADKBOX_DEBUG=1` in front of the command (for example `ADKBOX_DEBUG=1 .venv/bin/python -m agent_bridge.run_adk_sandbox`). In PowerShell, run `$env:ADKBOX_DEBUG = "1"` first. |
-| `stopped before it finished its reply` or `returned no text` | The model's reply was cut off or empty. Ask Copilot to request a shorter answer or split the prompt. |
-| `timed out after 120.0s`                                | One `ask()` call took too long. Ask for a shorter answer, or raise `ADK_CALL_TIMEOUT_SECS` in `.env`. |
+| You need the ADK logs                                   | ADK and GenAI logs are hidden by default. Start the runner with `ADKBOX_DEBUG=1` in front of the command (for example `ADKBOX_DEBUG=1 .venv/bin/python -m agent_bridge.run_adk_sandbox`). In PowerShell, run `$env:ADKBOX_DEBUG = "1"` first. |
+| `stopped before it finished its reply` or `returned no text` | The model's reply was cut off or empty. The error shows the start of a reply that was cut off. Ask Copilot to request a shorter answer or split the prompt. |
+| `timed out after 120.0s`                                | One `ask()` call took too long. Ask for a shorter answer, or raise `ADK_CALL_TIMEOUT_SECS` in `.env`. An overloaded Gemini can be the cause too: `ADKBOX_DEBUG=1` shows each error that was retried. When it shows none, Gemini did not answer at all: try again later. |
 
 ### Gemini Code Assist in VS Code
 
@@ -331,10 +357,17 @@ The codebase applies a **lean, flat blend of Hexagonal (Ports & Adapters), Clean
 │   ├── ports.py                    # InvoiceRepositoryPort Protocol
 │   ├── service.py                  # SplitInvoiceUseCase (intentional edge-case review target)
 │   └── adapters.py                 # InMemoryInvoiceRepository adapter
+├── recipes/
+│   └── review.py                   # Ready-made sandbox script: reviews files, folders or a diff
+├── evals/                          # Counts how many known bugs the reviewer finds (uses the real model)
 ├── tests/
-│   └── test_sandbox_bridge.py      # Offline AST boundary, DDD invariant, FakeAgentGateway & live tests
+│   ├── test_sandbox_bridge.py      # Offline AST boundary, DDD invariant, FakeAgentGateway & live tests
+│   ├── conftest.py                 # Keeps your own ADKBOX_EXTRA_MOUNTS out of all tests
+│   ├── test_review_script.py       # Runs recipes/review.py and the personal skill, offline
+│   └── test_review_quality.py      # Checks the counting in evals/, offline
 └── docs/
     ├── outer-sandbox.md            # Optional VS Code & Gemini CLI sandbox settings
+    ├── personal-skill/             # Template of the skill that you install for all your projects
     └── project-records/            # Vision, hard rules, architecture, story, decisions & lessons
 ```
 
@@ -354,7 +387,27 @@ All inward dependency rules (`adapters -> application/service -> ports -> domain
 
 ### Review Your Own Projects
 
-By default, a script can read only the sample code in `/src`. Name the source folders of your own projects in `.env`, without quotes:
+**Your changes, in any project.** Install the personal skill once, from the folder of this repository. Your coding agent can then review the changes of the project that you have open. This needs no setting in `.env`.
+
+macOS:
+
+```bash
+mkdir -p "$HOME/.copilot/skills/adkbox"
+skill="$(cat docs/personal-skill/SKILL.md)"
+printf '%s\n' "${skill//<ADKBOX>/$PWD}" > "$HOME/.copilot/skills/adkbox/SKILL.md"
+```
+
+Windows (PowerShell):
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.copilot\skills\adkbox" | Out-Null
+$skill = [IO.File]::ReadAllText("$PWD\docs\personal-skill\SKILL.md").Replace("<ADKBOX>", "$PWD")
+[IO.File]::WriteAllText("$HOME\.copilot\skills\adkbox\SKILL.md", $skill)
+```
+
+For Claude Code, use `.claude` instead of `.copilot`. Then open your project and ask: *"Use adkbox to review my changes."* Run the command again when you move this repository.
+
+**Whole files and folders.** By default, a script can read only the sample code in `/src`. Name the source folders of your own projects in `.env`, without quotes:
 
 ```env
 ADKBOX_EXTRA_MOUNTS=/shop=C:\work\shop\src;/api=C:\work\api\src
@@ -362,10 +415,10 @@ ADKBOX_EXTRA_MOUNTS=/shop=C:\work\shop\src;/api=C:\work\api\src
 
 On macOS, write for example `/shop=/Users/me/work/shop/src`. In a `.env` file, a space before `#` starts a comment. When a folder name contains them, put the whole value in single quotes: `'/shop=C:\work\shop #2\src'`. Without the quotes, the runner could read a different folder. Then ask Copilot: *"Use adkbox to review `/shop/orders.py`."* Scripts can read these folders, but never change them.
 
-- **Choose a source folder, not a whole project.** The runner refuses a folder that contains a `.env` or `.env.*` file at any depth (templates such as `.env.example` are allowed). It does not detect other secret files, such as `*.pem`.
+- **Choose a source folder, not a whole project.** The runner refuses a folder that contains a file with the name of a secret file, at any depth: `.env` and `.env.*`, private keys such as `*.pem` and `id_rsa`, and login files such as `.npmrc` and `credentials.json`. Templates such as `.env.example` are allowed. The runner checks names, not content: it does not see a password inside a source file. It also does not check a diff that you pipe in.
 - **Your code goes to Google.** A script sends the text that it passes to `ask()` to the Gemini API. With a free key, Google can use this text to improve its products, and people can read it. Different rules apply to a key with active billing, and to users in the European Economic Area, Switzerland and the United Kingdom. Read [Google's terms](https://aistudio.google.com/docs/terms) before you send confidential code.
 
-To make a folder of this repository readable for everybody, append disjoint `(relative_host_dir, virtual_posix_path)` pairs (for example, `("tests", "/tests")`) to `DEFAULT_READ_ONLY_MOUNTS` in [`agent_bridge/run_adk_sandbox.py`](./agent_bridge/run_adk_sandbox.py). Never mount the repository root (`.`). The same rule for `.env` files applies.
+To make a folder of this repository readable for everybody, append disjoint `(relative_host_dir, virtual_posix_path)` pairs (for example, `("tests", "/tests")`) to `DEFAULT_READ_ONLY_MOUNTS` in [`agent_bridge/run_adk_sandbox.py`](./agent_bridge/run_adk_sandbox.py). Never mount the repository root (`.`). The same rule for secret files applies.
 
 ---
 
@@ -380,6 +433,7 @@ Run `git config core.hooksPath docs/project-records/tools` once in each new clon
 | `uv run pyrefly check`         | Run static type-checking (`Python 3.12+` compatibility)                                                                               |
 | `uv run pytest -W error`         | Run all offline tests treating warnings as errors                                                                                       |
 | `uv run pytest -m live`        | Run the live end-to-end Gemini tests (needs `GOOGLE_API_KEY`, uses its quota)                                                           |
+| `uv run python -m evals.review_quality` | Count the known bugs that `reviewer` finds in `evals/samples`. Run it before and after a change of the instruction or the model (one model call) |
 | `python3 docs/project-records/tools/records.py check` | Check the project records (Windows: `python`) |
 | `uv run adk web adk_apps`      | Start standalone Google ADK Developer Web UI                                                                                            |
 
@@ -392,6 +446,6 @@ Run `git config core.hooksPath docs/project-records/tools` once in each new clon
 * **What do the sandbox runner exit codes mean?**
   * `0` — Script type-checked and executed cleanly.
   * `1` — Sandbox runtime error (e.g., blocked path outside the readable folders, memory/CPU/output cap exceeded, wall-clock timeout, or upstream ADK error).
-  * `2` — Pre-execution validation failure (empty `stdin`, no piped script, a wrong script path, a script or `.env` that is not UTF-8, `ty` static type-check failure, Python syntax error, a malformed setting in `.env`, a mount directory that is missing or cannot be read, or a mount that is not allowed, such as one that contains a `.env` file).
+  * `2` — Pre-execution validation failure (empty `stdin`, no piped script, a wrong script path, a script or `.env` that is not UTF-8, `ty` static type-check failure, Python syntax error, a malformed setting in `.env`, a mount directory that is missing or cannot be read, or a mount that is not allowed, such as one that contains a secret file).
 * **Why can't I `import httpx` or use `async with` inside a piped sandbox script?**
   `pydantic-monty` is a minimal Rust Python interpreter designed for safe orchestration. Use its built-in stdlib modules (`asyncio` (`gather`, `sleep`), `pathlib`, `json`, `re`, `csv`, `collections`, `dataclasses`, `itertools`, `functools`, `math`) inside piped scripts, and place rich third-party tools or SDK integrations inside standalone `adk_apps/<app>/` tools on the host.

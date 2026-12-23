@@ -5,16 +5,17 @@ import logging
 import math
 import os
 import sys
-from collections.abc import Callable, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TextIO
 
 from dotenv import load_dotenv
 
-from agent_bridge.adk_adapter import AdkRunnerGateway, discover_adk_apps
+from agent_bridge.adk_adapter import AdkRunnerGateway, ModelUsage, discover_adk_apps
 from agent_bridge.application import RunSandboxScriptUseCase, validate_sandbox_request
 from agent_bridge.domain import (
+    AppName,
     ExecutionOutcome,
     ExitStatus,
     HostCallPolicy,
@@ -38,7 +39,12 @@ _MISSING_KEY_HINT = "Hint: Copy .env.example to .env and set GOOGLE_API_KEY.\n"
 _SAVE_AS_UTF8_HINT = (
     "Hint: Save it as UTF-8. Windows PowerShell 5.1 writes UTF-16 when you use `>` or `Out-File`.\n"
 )
-_USAGE = r"""Pipe a Python script into the runner, or pass the path of one UTF-8 `.py` file:
+_USAGE = r"""Pipe a Python script into the runner, or pass the path of one UTF-8 `.py` file.
+Text after the path goes to the script. A `-` also gives it the piped text:
+  .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py /src
+  git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -
+
+Pipe a script:
 
   macOS / Linux:
     .venv/bin/python -m agent_bridge.run_adk_sandbox <<'PY'
@@ -59,7 +65,16 @@ class ScriptInputError(Exception):
     """The script could not be read. The message is ready to print on stderr."""
 
 
-def _configure_utf8_stdio() -> None:
+@dataclass(frozen=True, slots=True)
+class ScriptInput:
+    """One script, plus the arguments and the piped text that it can import from `adkbox`."""
+
+    code: str
+    args: tuple[str, ...] = ()
+    piped_text: str = ""
+
+
+def configure_utf8_stdio() -> None:
     """Ensure UTF-8 stdio across macOS and Windows PowerShell."""
     # Windows PowerShell can put a byte-order mark before piped text; `utf-8-sig` drops it.
     # `backslashreplace` keeps a message that quotes undecodable text, such as a file name.
@@ -76,9 +91,13 @@ def _configure_utf8_stdio() -> None:
 def configure_sdk_logging(*, debug: bool) -> None:
     """Keep Google ADK and GenAI log records off stderr unless `debug` is set."""
     if debug:
-        return
+        logging.basicConfig(format="%(name)s: %(message)s")
     for name in _SDK_LOGGER_NAMES:
         logger = logging.getLogger(name)
+        if debug:
+            # The GenAI client logs each error that it retries as INFO, which Python hides.
+            logger.setLevel(logging.INFO)
+            continue
         logger.setLevel(logging.CRITICAL + 1)
         logger.handlers[:] = [logging.NullHandler()]
         logger.propagate = False
@@ -94,14 +113,29 @@ def _read_script_file(path: Path) -> str:
         raise ScriptInputError(f"Cannot read the script file {path}: {exc.strerror}\n") from None
 
 
-def read_script(args: Sequence[str], stdin: TextIO) -> str:
-    """Return the script from the file named in `args`, or from piped `stdin`."""
-    if len(args) > 1:
-        raise ScriptInputError(f"Pass at most one script file.\n\n{_USAGE}")
-    if not args and stdin.isatty():
+def _read_piped_text(stdin: TextIO) -> str:
+    if stdin.isatty():
+        raise ScriptInputError(f"No text on stdin for `-`.\n\n{_USAGE}")
+    # A diff can hold lines in any encoding. One unknown character must not stop the script.
+    reconfigure = getattr(stdin, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(errors="replace")
+    return stdin.read()
+
+
+def read_script(argv: Sequence[str], stdin: TextIO) -> ScriptInput:
+    """Read the script from the file named first in `argv`, or from piped `stdin`.
+
+    With a script file, `stdin` is read only for a `-` argument: a terminal can keep its pipe open
+    forever.
+    """
+    if not argv and stdin.isatty():
         raise ScriptInputError(f"No script on stdin.\n\n{_USAGE}")
     try:
-        return _read_script_file(Path(args[0])) if args else stdin.read()
+        if not argv:
+            return ScriptInput(stdin.read())
+        code, args = _read_script_file(Path(argv[0])), tuple(argv[1:])
+        return ScriptInput(code, args, _read_piped_text(stdin) if "-" in args else "")
     except UnicodeDecodeError:
         raise ScriptInputError(
             f"[Syntax Error]\nThe script is not UTF-8 text.\n{_SAVE_AS_UTF8_HINT}"
@@ -171,6 +205,15 @@ def _skipped_apps_notice(failures: dict[str, str]) -> str:
     return "".join(f"[App Skipped] {name}: {reason}\n" for name, reason in sorted(failures.items()))
 
 
+def _usage_notice(usage: Mapping[AppName, ModelUsage]) -> str:
+    """One stderr line per app that the script called, so the user sees what a run costs."""
+    return "".join(
+        f"[Usage] {name}: calls={used.calls} input_tokens={used.input_tokens} "
+        f"output_tokens={used.output_tokens}\n"
+        for name, used in sorted(usage.items())
+    )
+
+
 def _build_default_mounts(repo_root: Path) -> tuple[ReadOnlyMount, ...]:
     return tuple(
         ReadOnlyMount(host_dir=repo_root / rel_dir, virtual_path=virtual_path)
@@ -181,6 +224,8 @@ def _build_default_mounts(repo_root: Path) -> tuple[ReadOnlyMount, ...]:
 async def run_script(
     code: str,
     *,
+    args: tuple[str, ...] = (),
+    piped_text: str = "",
     repo_root: Path = REPO_ROOT,
     mounts: tuple[ReadOnlyMount, ...] | None = None,
     gateway: AgentGatewayPort | None = None,
@@ -198,6 +243,8 @@ async def run_script(
     use_case = RunSandboxScriptUseCase(sandbox=MontySandboxAdapter())
     request = SandboxRequest(
         code=code,
+        args=args,
+        piped_text=piped_text,
         mounts=resolved_mounts,
         quota=quota or SandboxQuota(),
         forbidden_roots=(repo_root,),
@@ -236,12 +283,9 @@ async def run_script(
     redact_secrets = _collect_redact_secrets()
     notices = _skipped_apps_notice(discovery.failures)
     outcome: ExecutionOutcome | None = None
+    adk_gateway = AdkRunnerGateway(discovery.apps, policy=policy, redact_secrets=redact_secrets)
     try:
-        async with AdkRunnerGateway(
-            discovery.apps,
-            policy=policy,
-            redact_secrets=redact_secrets,
-        ) as adk_gateway:
+        async with adk_gateway:
             notices += _skipped_apps_notice(adk_gateway.failures)
             outcome = await use_case.execute(request, adk_gateway)
     except Exception as exc:
@@ -252,12 +296,13 @@ async def run_script(
 
     if notices:
         outcome = replace(outcome, stderr=f"{redact(notices, redact_secrets)}{outcome.stderr}")
-    return _with_setup_hint(outcome)
+    outcome = _with_setup_hint(outcome)
+    return replace(outcome, stderr=f"{outcome.stderr}{_usage_notice(adk_gateway.usage)}")
 
 
-async def run_sandboxed(code: str) -> int:
+async def run_sandboxed(script: ScriptInput) -> int:
     """CLI entrypoint helper running a sandbox script and writing streams to host stdio."""
-    outcome = await run_script(code)
+    outcome = await run_script(script.code, args=script.args, piped_text=script.piped_text)
     if outcome.stderr:
         sys.stderr.write(outcome.stderr)
     if outcome.stdout:
@@ -266,14 +311,14 @@ async def run_sandboxed(code: str) -> int:
 
 
 def main() -> None:
-    _configure_utf8_stdio()
+    configure_utf8_stdio()
     configure_sdk_logging(debug=os.getenv("ADKBOX_DEBUG") == "1")
     try:
-        code = read_script(sys.argv[1:], sys.stdin)
+        script = read_script(sys.argv[1:], sys.stdin)
     except ScriptInputError as exc:
         sys.stderr.write(str(exc))
         raise SystemExit(int(ExitStatus.VALIDATION_ERROR)) from None
-    raise SystemExit(asyncio.run(run_sandboxed(code)))
+    raise SystemExit(asyncio.run(run_sandboxed(script)))
 
 
 if __name__ == "__main__":

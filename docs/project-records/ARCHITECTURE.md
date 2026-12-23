@@ -9,7 +9,7 @@ Stop at the container level. Do not describe classes, functions or columns: the 
 flowchart LR
     dev(["Developer"]) -->|"adk web, adk run"| apps["ADK apps"]
     dev --> agent["Coding agent: Copilot, Gemini, Claude"]
-    agent -->|"sandbox script: stdin or file"| bridge["ADK Box bridge"]
+    agent -->|"sandbox script, and optional text such as a diff"| bridge["ADK Box bridge"]
     bridge -->|"final output only"| agent
     bridge -->|"prompt"| apps
     apps -->|"HTTPS"| gemini[("Gemini API")]
@@ -47,7 +47,10 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
   - `adk_adapter.py`, `monty_adapter.py`: one adapter for each external runtime. They do not import each other.
   - `run_adk_sandbox.py`: the only place that reads `.env` and settings, connects the parts and writes output.
 - `src/`: a small billing example that the apps review. `src/service.py` holds a bug on purpose.
-- `tests/`: one file. It also checks the import rules.
+- `recipes/`: ready-made sandbox scripts. `review.py` reviews files, folders or a diff, and checks each quoted line.
+- `evals/`: samples with known bugs, to measure `reviewer` with the real model.
+- `docs/personal-skill/`: the skill that a user installs to review changes in all projects.
+- `tests/`: offline tests for the bridge, the review script and the counting in `evals/`. They also check the import rules.
 
 `AGENTS.md` holds the exact import rules. Their reasons are in the decision `2026-12-22-flat-ports-and-adapters`.
 
@@ -55,7 +58,7 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
 
 | Boundary | What it protects | What it does not protect |
 |---|---|---|
-| Inner sandbox: `pydantic-monty` | Scripts cannot read the environment, `.env` or the network. `src/` and the folders in `ADKBOX_EXTRA_MOUNTS` are read-only. `..` and links to the outside are blocked | A script can read these folders completely and send them to the model. Only `.env` files are detected as secret. An app reply can hold instructions from a hostile file. Treat each reply as advice, never as a command |
+| Inner sandbox: `pydantic-monty` | Scripts cannot read the environment, `.env` or the network. `src/` and the folders in `ADKBOX_EXTRA_MOUNTS` are read-only. `..` and links to the outside are blocked | A script can read these folders completely and send them to the model. Secret files are detected by name only, not by content. Text that the agent pipes in, such as a diff, gets no check from the bridge; `recipes/review.py` sends only source files from a diff. An app reply can hold instructions from a hostile file. Treat each reply as advice, never as a command |
 | Outer sandbox: VS Code or Gemini CLI | Limits what any command of the coding agent can reach. Settings: [`docs/outer-sandbox.md`](../outer-sandbox.md) | It cannot block a `.env` file that holds the key, because the runner must read it. Use a key with a spend limit, or the secret-masking mode on that page |
 | Tools of an ADK app | Nothing. They run on the host with host rights | Today the apps have no tools. Add an allowlist of apps before one gets a risky tool |
 
@@ -64,11 +67,12 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
 - **App:** one Google ADK agent package in `adk_apps/`. Not the whole project.
 - **Bridge:** the code in `agent_bridge/`. Not a server.
 - **Sandbox script:** the short Python script that a coding agent sends to the bridge. Not host code.
-- **Suspension:** one pause of a sandbox script while it waits for the host. Model calls and file operations both cause them, so the limit on suspensions also limits the model calls in one script.
+- **Suspension:** one pause of a sandbox script while it waits for the host. Model calls and file operations both cause them. Model calls also have their own, lower limit, because they cost money.
 
 ## Cross-cutting rules
 
 - **Limits:** `SandboxQuota` limits the script, `HostCallPolicy` limits the model calls. Both are in `agent_bridge/domain.py`.
+- **Cost:** each run prints the model calls and tokens of each app. When a run fails, the bridge prints the paid replies that the script did not print.
 - **Settings:** `.env.example` lists them. An app's own `.env` can set a model for that app only. Exception: with `adk web` and `adk api_server`, that model can also reach the other apps.
 - **Errors:** each failure prints a `[Header]` and, where it helps, a `Hint:` line. Exit code `2` means that the script did not run, because the script, a setting or a mount is wrong. Exit code `1` means that the run failed. A missing API key also gives `1`, because only a model call needs the key.
 - **Broken app:** an app that cannot load or start is skipped and reported. The other apps still work.

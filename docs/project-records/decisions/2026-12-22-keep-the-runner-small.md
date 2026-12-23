@@ -46,3 +46,5 @@ Little code to maintain, and one command to learn. Agents must split very large 
 ## Updates
 
 - 2026-12-22: the setting for more read-only folders is built, see `2026-12-22-read-other-projects-through-a-setting`.
+- 2026-12-23: a separate limit on model calls is built, because the first reason is no longer true, see `2026-12-23-limit-model-calls-and-file-reads-separately`.
+- 2026-12-23: script arguments and piped text are built, see `2026-12-23-review-changes-with-a-ready-made-script`.

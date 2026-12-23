@@ -26,7 +26,7 @@ Write the ID line as a level-two heading.
 - Enforced by: `tests/test_sandbox_bridge.py`
 
 ## RULE-003: A folder with a secret file is never mounted
-- Rule: The sandbox MUST refuse each mount that contains a `.env` or `.env.*` file, at any depth. Templates such as `.env.example` are allowed.
+- Rule: The sandbox MUST refuse each mount that contains a file with the name of a secret file, at any depth. These are `.env` and `.env.*`, private keys such as `*.pem` and `id_rsa`, and login files such as `.npmrc` and `credentials.json`. The full list is `_SECRET_FILE_PATTERNS` in `agent_bridge/domain.py`. Templates such as `.env.example` are allowed.
 - Why: A mounted file is readable for every sandbox script.
 - Enforced by: `tests/test_sandbox_bridge.py`
 

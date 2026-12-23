@@ -46,7 +46,8 @@ Use this skill when adding standalone Google ADK apps or evolving `agent_bridge/
    load_dotenv(_APP_DIR.parents[1] / ".env")
 
    MODEL_NAME = _APP_ENV.get("ADK_MODEL") or os.getenv("ADK_MODEL") or "gemini-3.8-flash"
-   _RETRY_OPTIONS = types.HttpRetryOptions(attempts=3, initial_delay=1.0, max_delay=8.0)
+   # Waits about half a minute in total, so a call survives a quota per minute.
+   _RETRY_OPTIONS = types.HttpRetryOptions(attempts=6, initial_delay=1.0, max_delay=16.0)
 
 
    def resolve_model(name: str) -> str | BaseLlm:
@@ -109,7 +110,7 @@ Respect these import boundaries (AST tests verify the forbidden imports):
 | `agent_bridge/run_adk_sandbox.py` | All bridge modules + `python-dotenv` + `os` + `sys` (pure composition root) |
 | `src/{domain,ports,service,adapters}.py` | Strictly inward: `domain` <- `ports` <- `service` / `adapters` |
 
-**Adding a read-only mount:** A user adds folders of other projects with `ADKBOX_EXTRA_MOUNTS` in `.env`; this needs no code. For a folder of this repository, append a disjoint `(relative_host_dir, "/virtual_posix_path")` tuple to `DEFAULT_READ_ONLY_MOUNTS` in `agent_bridge/run_adk_sandbox.py`. Never mount `.`. `validate_disjoint_mounts` refuses any directory with a `.env` or `.env.*` file at any depth (templates such as `.env.example` are allowed).
+**Adding a read-only mount:** A user adds folders of other projects with `ADKBOX_EXTRA_MOUNTS` in `.env`; this needs no code. For a folder of this repository, append a disjoint `(relative_host_dir, "/virtual_posix_path")` tuple to `DEFAULT_READ_ONLY_MOUNTS` in `agent_bridge/run_adk_sandbox.py`. Never mount `.`. `validate_disjoint_mounts` refuses any directory with a secret file at any depth, such as `.env`, `*.pem` or `credentials.json` (templates such as `.env.example` are allowed).
 
 ## Workflow C — Quality Gates, Smoke Checks & Doc Consistency
 

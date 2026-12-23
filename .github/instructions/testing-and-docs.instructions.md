@@ -13,6 +13,7 @@ applyTo: "tests/**,docs/**,.github/**,README.md,AGENTS.md,CLAUDE.md"
 - **Live integration tests:** Decorate tests that require a real `GOOGLE_API_KEY` and network access with `@pytest.mark.live`, call `_require_live_api_key()`, and run the script with `_run_live_script()`, which uses a separate process. The default `uv run pytest` leaves these tests out; start them with `uv run pytest -m live`.
 - **Doc consistency:** [docs/project-records/ARCHITECTURE.md](../../docs/project-records/ARCHITECTURE.md) is the design document; it does not copy the code. Update it when the architecture, security model, or sandbox limits change. When a user-visible error header, limit, or setting changes, update `AGENTS.md`, `README.md`, `CLAUDE.md`, and `.github/skills/adkbox-sandbox-orchestration/SKILL.md` together.
 - **Copilot files:** `.github/` skills and agents may use only the front matter fields that Copilot sessions support. Do not add prompt files, `handoffs`, or an agent `argument-hint`. Tests check this, and also that every documented PowerShell pipe sets `$OutputEncoding`.
+- **The personal skill is a tested document:** `tests/test_review_script.py` runs the install command from `README.md` and the command in [docs/personal-skill/SKILL.md](../../docs/personal-skill/SKILL.md), on each system. Keep `-I` in that command.
 - **Markdown code blocks are formatted:** `ruff format` also checks Python blocks inside Markdown files (two blank lines around top-level functions).
 - **Mandatory quality gates:**
 

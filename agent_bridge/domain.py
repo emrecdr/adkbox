@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import keyword
 import math
 import re
@@ -8,7 +9,38 @@ from enum import IntEnum
 from pathlib import Path, PurePosixPath
 
 _VALID_APP_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
-_ENV_TEMPLATE_SUFFIXES = frozenset({".example", ".sample", ".template", ".dist"})
+_ENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template", ".env.dist"})
+# File names that hold secrets by convention, in lower case. A script could send them to a model.
+_SECRET_FILE_PATTERNS = (
+    ".env",
+    ".env.*",
+    "*.env",
+    ".envrc",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "id_*_sk",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "*.keystore",
+    ".netrc",
+    "_netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    "credentials.json",
+    "application_default_credentials.json",
+    "service-account*.json",
+    "service_account*.json",
+    "*.tfstate",
+    "*.tfstate.*",
+    "*.tfvars",
+)
+_SECRET_FILE_RE = re.compile("|".join(map(fnmatch.translate, _SECRET_FILE_PATTERNS)))
 
 
 def redact(text: str, secrets: tuple[str, ...]) -> str:
@@ -75,20 +107,18 @@ class ReadOnlyMount:
         object.__setattr__(self, "virtual_path", "/" + "/".join(segments))
 
 
-def _is_secret_env_file(name: str) -> bool:
-    """Match `.env` and `.env.*` in any letter case, except templates such as `.env.example`."""
+def _is_secret_file(name: str) -> bool:
+    """Match secret files in any letter case, except templates such as `.env.example`."""
     name = name.casefold()
-    if name == ".env":
-        return True
-    return name.startswith(".env.") and name[len(".env") :] not in _ENV_TEMPLATE_SUFFIXES
+    return name not in _ENV_TEMPLATES and _SECRET_FILE_RE.match(name) is not None
 
 
-def _find_secret_env_file(root: Path) -> Path | None:
-    """Return the first `.env`-style secret file under `root`; scripts can read every subfolder."""
+def _find_secret_file(root: Path) -> Path | None:
+    """Return the first secret file under `root`; scripts can read every subfolder."""
     for dir_path, dir_names, file_names in root.walk():
         dir_names.sort()
         for file_name in sorted(file_names):
-            if _is_secret_env_file(file_name):
+            if _is_secret_file(file_name):
                 return dir_path / file_name
     return None
 
@@ -98,7 +128,7 @@ def validate_disjoint_mounts(
     *,
     forbidden_roots: tuple[Path, ...] = (),
 ) -> None:
-    """Ensure mounts exist, stay disjoint, and never expose forbidden roots or `.env` files."""
+    """Ensure mounts exist, stay disjoint, and never expose forbidden roots or secret files."""
     resolved_forbidden = tuple(root.resolve() for root in forbidden_roots)
     resolved_items: list[tuple[Path, PurePosixPath]] = []
     for mount in mounts:
@@ -109,7 +139,7 @@ def validate_disjoint_mounts(
             raise MountConfigurationError(
                 f"Cannot read the directory {mount.host_dir}: {exc.strerror}"
             ) from exc
-        if (secret_file := _find_secret_env_file(mount.host_dir)) is not None:
+        if (secret_file := _find_secret_file(mount.host_dir)) is not None:
             raise MountConfigurationError(
                 f"Refusing to mount '{mount.host_dir}': it contains the secret file "
                 f"'{secret_file.relative_to(mount.host_dir)}'."
@@ -139,7 +169,7 @@ class SandboxQuota:
     max_memory_bytes: int = 32_000_000
     max_feed_duration_secs: float = 5.0
     max_recursion_depth: int = 100
-    max_suspensions: int = 100
+    max_suspensions: int = 1000
     max_output_bytes: int = 65_536
     max_wall_duration_secs: float = 600.0
 
@@ -150,14 +180,17 @@ class SandboxQuota:
 
 @dataclass(frozen=True, slots=True)
 class HostCallPolicy:
-    """Concurrency and timeout bounds for outbound host ADK invocations."""
+    """Bounds for outbound host ADK invocations. Each one can cost money."""
 
     max_concurrency: int = 8
     call_timeout_secs: float = 120.0
+    max_calls: int = 50
 
     def __post_init__(self) -> None:
-        if self.max_concurrency < 1 or not 0 < self.call_timeout_secs < math.inf:
-            raise ValueError("HostCallPolicy requires max_concurrency >= 1 and finite timeout > 0.")
+        if min(self.max_concurrency, self.max_calls) < 1:
+            raise ValueError("HostCallPolicy requires max_concurrency and max_calls >= 1.")
+        if not 0 < self.call_timeout_secs < math.inf:
+            raise ValueError("HostCallPolicy requires a finite timeout > 0.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +198,8 @@ class SandboxRequest:
     """Command object describing a single sandbox script execution."""
 
     code: str
+    args: tuple[str, ...] = ()
+    piped_text: str = ""
     mounts: tuple[ReadOnlyMount, ...] = ()
     quota: SandboxQuota = field(default_factory=SandboxQuota)
     forbidden_roots: tuple[Path, ...] = ()

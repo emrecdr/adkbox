@@ -23,7 +23,8 @@ for _key, _value in _APP_ENV.items():
 load_dotenv(_APP_DIR.parents[1] / ".env")
 
 MODEL_NAME = _APP_ENV.get("ADK_MODEL") or os.getenv("ADK_MODEL") or "gemini-3.8-flash"
-_RETRY_OPTIONS = types.HttpRetryOptions(attempts=3, initial_delay=1.0, max_delay=8.0)
+# Waits about half a minute in total, so a call survives a quota per minute.
+_RETRY_OPTIONS = types.HttpRetryOptions(attempts=6, initial_delay=1.0, max_delay=16.0)
 
 
 def resolve_model(name: str) -> str | BaseLlm:

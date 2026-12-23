@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from google.adk.apps import App
+from google.adk.events import Event
 from google.adk.runners import InMemoryRunner
 from google.adk.workflow import BaseNode
 from google.genai import types
@@ -24,6 +25,21 @@ from agent_bridge.domain import AppName, HostCallPolicy, redact
 _COMPLETE_FINISH_REASONS = frozenset(
     {types.FinishReason.STOP, types.FinishReason.FINISH_REASON_UNSPECIFIED}
 )
+_DAILY_QUOTA_HINT = (
+    "Hint: The daily quota of this API key is used up, so a rerun fails too. Tell the user to wait "
+    "for the reset at midnight Pacific time, or to use a key with active billing."
+)
+_SHORT_QUOTA_HINT = (
+    "Hint: Too many requests in a short time. Wait one minute, then rerun with fewer parallel "
+    "calls."
+)
+# Google gives the same error for a spending limit, and then waiting does not help.
+_OTHER_QUOTA_HINT = (
+    "Hint: The error above names the limit that this API key reached. Tell the user, and do not "
+    "rerun before the limit is changed or reset."
+)
+# Enough to use the findings of a reply that was cut off, and short enough for an error message.
+_KEPT_PARTIAL_CHARS = 4096
 _DEFAULT_APPS_DIR = Path(__file__).resolve().parent.parent / "adk_apps"
 
 
@@ -98,6 +114,21 @@ def discover_adk_apps(apps_dir: Path) -> DiscoveredApps:
     return DiscoveredApps(apps=apps, failures=failures)
 
 
+@dataclass(slots=True)
+class ModelUsage:
+    """Model calls and tokens of one app in one run. Output includes thinking tokens."""
+
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+def _visible_text(event: Event) -> str:
+    """Join the text parts of `event` without the model's thoughts."""
+    parts = event.content.parts if event.content and event.content.parts else ()
+    return "\n".join(part.text for part in parts if part.text and not part.thought)
+
+
 class AdkRunnerGateway:
     """Driven Google ADK adapter implementing `AgentGatewayPort` via `InMemoryRunner`."""
 
@@ -117,7 +148,10 @@ class AdkRunnerGateway:
         self._runners: dict[AppName, InMemoryRunner] = {}
         self._open_calls: set[asyncio.Task[Any]] = set()
         self._closing = False
+        self._accepted_calls = 0
+        self._out_of_daily_quota: set[AppName] = set()
         self.failures: dict[str, str] = {}
+        self.usage: defaultdict[AppName, ModelUsage] = defaultdict(ModelUsage)
         self._session_locks: defaultdict[tuple[AppName, str], asyncio.Lock] = defaultdict(
             asyncio.Lock
         )
@@ -171,6 +205,13 @@ class AdkRunnerGateway:
         if runner is None:
             available = ", ".join(str(name) for name in sorted(self._runners)) or "<none>"
             raise ValueError(f"Unknown ADK app '{app_name}'. Available: {available}")
+        # Refuse before the queue: a script that asks for too much must not first pay for the rest.
+        if self._accepted_calls >= self._policy.max_calls:
+            raise RuntimeError(
+                f"A script can make at most {self._policy.max_calls} model calls. "
+                "Split the work across runs."
+            )
+        self._accepted_calls += 1
 
         sid = session_id or f"s_{uuid.uuid4().hex[:12]}"
         lock = self._session_locks[app_name, sid]
@@ -181,6 +222,11 @@ class AdkRunnerGateway:
         try:
             # The timeout comes last, so time spent queued does not use up the call's budget.
             async with lock, self._semaphore, asyncio.timeout(self._policy.call_timeout_secs):
+                if app_name in self._out_of_daily_quota:
+                    # No retry can help before the next day, so do not start this queued call.
+                    raise RuntimeError(f"ADK app '{app_name}' was not called.\n{_DAILY_QUOTA_HINT}")
+                usage = self.usage[app_name]
+                usage.calls += 1
                 message = types.Content(role="user", parts=[types.Part(text=prompt)])
                 last_final_text = ""
 
@@ -192,25 +238,37 @@ class AdkRunnerGateway:
                     )
                 ) as agen:
                     async for event in agen:
+                        if (tokens := event.usage_metadata) and not event.partial:
+                            usage.input_tokens += tokens.prompt_token_count or 0
+                            usage.output_tokens += (tokens.candidates_token_count or 0) + (
+                                tokens.thoughts_token_count or 0
+                            )
                         if event.error_code:
                             detail = event.error_message or "Unknown ADK model error"
-                            raise RuntimeError(
-                                f"ADK app '{app_name}' failed [{event.error_code}]: {detail}"
-                            )
+                            failure = f"ADK app '{app_name}' failed [{event.error_code}]: {detail}"
+                            if event.error_code == "RESOURCE_EXHAUSTED":
+                                # The error names the quota, such as `GenerateRequestsPerDay...`.
+                                if "PerDay" in detail:
+                                    self._out_of_daily_quota.add(app_name)
+                                    failure += f"\n{_DAILY_QUOTA_HINT}"
+                                elif "PerMinute" in detail:
+                                    failure += f"\n{_SHORT_QUOTA_HINT}"
+                                else:
+                                    failure += f"\n{_OTHER_QUOTA_HINT}"
+                            raise RuntimeError(failure)
                         if not event.is_final_response():
                             continue
+                        text = _visible_text(event)
                         reason = event.finish_reason
                         if reason is not None and reason not in _COMPLETE_FINISH_REASONS:
+                            partial = text.strip()[:_KEPT_PARTIAL_CHARS]
                             raise RuntimeError(
                                 f"ADK app '{app_name}' stopped before it finished its reply "
                                 f"[{reason.value}]."
+                                + (f" The reply starts with:\n{partial}" if partial else "")
                             )
-                        if event.content and event.content.parts:
-                            text = "\n".join(
-                                p.text for p in event.content.parts if p.text and not p.thought
-                            )
-                            if text.strip():
-                                last_final_text = text
+                        if text.strip():
+                            last_final_text = text
 
                 if not last_final_text:
                     raise RuntimeError(f"ADK app '{app_name}' returned no text.")

@@ -20,6 +20,7 @@ from pydantic_monty import (
 )
 
 from agent_bridge.domain import (
+    AppName,
     ExecutionOutcome,
     ExitStatus,
     ReadOnlyMount,
@@ -28,8 +29,8 @@ from agent_bridge.domain import (
 )
 from agent_bridge.ports import AgentGatewayPort
 
-_KEPT_HEAD_CHARS = 1024
-_KEPT_TAIL_CHARS = 1024
+_KEPT_OUTPUT_CHARS = 2048
+_KEPT_REPLIES_CHARS = 16_384
 _MEMORY_LIMIT_MARKER = "MemoryError: memory limit exceeded"
 _START_FAILED_HINT = (
     "The sandbox program did not start. Check that antivirus software or an outer sandbox does not "
@@ -39,10 +40,8 @@ _START_FAILED_HINT = (
 _RUNTIME_HINTS: tuple[tuple[str, str], ...] = (
     (
         "RuntimeError: suspension limit",
-        "An awaited ask() call costs one suspension, or two inside asyncio.gather. "
-        "Each file operation costs one, also is_dir() or stat(), but "
-        "one rglob() call lists a whole folder tree. "
-        "Make fewer calls or split the work across runs.",
+        "Each file operation costs one suspension, also is_dir() or stat(), but one rglob() call "
+        "lists a whole folder tree. Name a smaller folder or split the work across runs.",
     ),
     (
         "TimeoutError: feed time limit",
@@ -50,21 +49,53 @@ _RUNTIME_HINTS: tuple[tuple[str, str], ...] = (
     ),
     (
         _MEMORY_LIMIT_MARKER,
-        "The script used too much memory. Avoid building large strings or lists.",
+        "The script used too much memory. Avoid building large strings or lists. When it lists a "
+        "folder with very many files, such as `node_modules`, name a smaller folder.",
+    ),
+    # Normal Python has these, so the type check accepts them.
+    (
+        "TypeError: read_text() takes no",
+        "Call read_text() without arguments. It always reads UTF-8.",
+    ),
+    (
+        "TypeError: '<' not supported between instances of 'PosixPath'",
+        "Sort paths with sorted(paths, key=str).",
+    ),
+    (
+        "AttributeError: 'PosixPath' object has no attribute 'relative_to'",
+        "Use str(path).removeprefix('/folder/') instead.",
     ),
 )
 
 _ASK_STUB = """
 async def ask(prompt: str, session_id: str | None = None) -> str: ...
 """
+_INPUT_STUB = """
+args: tuple[str, ...]
+piped_text: str
+"""
 
 
-def build_adk_external_module(gateway: AgentGatewayPort) -> ExternalModule:
-    """Build typed nested `adk.<app>` virtual modules from an `AgentGatewayPort`."""
+async def _ask_and_record(
+    gateway: AgentGatewayPort,
+    replies: list[tuple[str, str]],
+    app_name: AppName,
+    prompt: str,
+    session_id: str | None = None,
+) -> str:
+    reply = await gateway.ask(app_name, prompt, session_id)
+    replies.append((app_name.value, reply))
+    return reply
+
+
+def build_adk_external_module(
+    gateway: AgentGatewayPort, replies: list[tuple[str, str]]
+) -> ExternalModule:
+    """Build typed nested `adk.<app>` virtual modules; each reply is also added to `replies`."""
     names = gateway.app_names
     submodules: dict[str, Any] = {
         app_name.value: ExternalModule(
-            {"ask": partial(gateway.ask, app_name)},
+            {"ask": partial(_ask_and_record, gateway, replies, app_name)},
             stubs=_ASK_STUB,
         )
         for app_name in names
@@ -84,15 +115,25 @@ def _drain_streams(collector: CollectStreams) -> tuple[str, str]:
     return "".join(stdout_chunks), "".join(stderr_chunks)
 
 
-def _keep_head_and_tail(text: str) -> str:
+def _keep_head_and_tail(text: str, kept_chars: int = _KEPT_OUTPUT_CHARS) -> str:
     """Shorten `text` to its first and last characters, naming how much was left out."""
-    if len(text) <= _KEPT_HEAD_CHARS + _KEPT_TAIL_CHARS:
+    if len(text) <= kept_chars:
         return text
-    omitted = len(text) - _KEPT_HEAD_CHARS - _KEPT_TAIL_CHARS
-    return (
-        f"{text[:_KEPT_HEAD_CHARS]}\n[... {omitted} characters of output omitted ...]\n"
-        f"{text[-_KEPT_TAIL_CHARS:]}"
+    half = kept_chars // 2
+    omitted = len(text) - 2 * half
+    return f"{text[:half]}\n[... {omitted} characters of output omitted ...]\n{text[-half:]}"
+
+
+def _unprinted_replies(replies: list[tuple[str, str]], stdout: str) -> str:
+    """Show the replies that `stdout` lacks: the calls are paid, so nobody should repeat them."""
+    missing = [(name, reply) for name, reply in replies if reply.strip() not in stdout]
+    if not missing:
+        return ""
+    kept_chars = _KEPT_REPLIES_CHARS // len(missing)
+    blocks = "".join(
+        f"--- {name}\n{_keep_head_and_tail(reply.strip(), kept_chars)}\n" for name, reply in missing
     )
+    return f"[Unprinted Replies] Use these replies instead of a new call.\n{blocks}"
 
 
 def _runtime_hint(message: str, mounts: tuple[ReadOnlyMount, ...]) -> str | None:
@@ -146,9 +187,24 @@ class MontySandboxAdapter:
         request: SandboxRequest,
         gateway: AgentGatewayPort,
     ) -> ExecutionOutcome:
+        replies: list[tuple[str, str]] = []
+        outcome = await self._run(request, gateway, replies)
+        if outcome.exit_code == ExitStatus.OK:
+            return outcome
+        return replace(outcome, stderr=outcome.stderr + _unprinted_replies(replies, outcome.stdout))
+
+    async def _run(
+        self,
+        request: SandboxRequest,
+        gateway: AgentGatewayPort,
+        replies: list[tuple[str, str]],
+    ) -> ExecutionOutcome:
         quota = request.quota
         collector = CollectStreams(max_bytes=quota.max_output_bytes)
-        adk_module = build_adk_external_module(gateway)
+        adk_module = build_adk_external_module(gateway, replies)
+        input_module = ExternalModule(
+            {"args": request.args, "piped_text": request.piped_text}, stubs=_INPUT_STUB
+        )
 
         async with AsyncExitStack() as stack:
             mounts = [
@@ -173,7 +229,7 @@ class MontySandboxAdapter:
                     "max_recursion_depth": quota.max_recursion_depth,
                     "max_suspensions": quota.max_suspensions,
                 },
-                external_modules={"adk": adk_module},
+                external_modules={"adk": adk_module, "adkbox": input_module},
                 type_check=True,
             ) as session:
                 deadline = asyncio.timeout(quota.max_wall_duration_secs)

@@ -26,7 +26,7 @@ from adk_apps.architect import agent as architect_agent
 from adk_apps.architect.agent import build_app as build_architect_app
 from adk_apps.reviewer import agent as reviewer_agent
 from adk_apps.reviewer.agent import build_app as build_reviewer_app
-from agent_bridge.adk_adapter import AdkRunnerGateway, discover_adk_apps
+from agent_bridge.adk_adapter import AdkRunnerGateway, ModelUsage, discover_adk_apps
 from agent_bridge.domain import (
     AppName,
     ExecutionOutcome,
@@ -40,6 +40,7 @@ from agent_bridge.domain import (
 from agent_bridge.run_adk_sandbox import (
     ADK_APPS_DIR,
     REPO_ROOT,
+    ScriptInput,
     ScriptInputError,
     configure_sdk_logging,
     read_script,
@@ -51,15 +52,6 @@ from src.service import SplitInvoiceUseCase
 
 BRIDGE_DIR = REPO_ROOT / "agent_bridge"
 SRC_DIR = REPO_ROOT / "src"
-
-
-@pytest.fixture(autouse=True)
-def no_extra_mounts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the developer's own folders out of the tests: importing the apps loads the root `.env`.
-
-    A new process gets the empty value too, and `load_dotenv` does not replace it.
-    """
-    monkeypatch.setenv("ADKBOX_EXTRA_MOUNTS", "")
 
 
 class FakeAgentGateway:
@@ -82,8 +74,8 @@ class FakeAgentGateway:
         self.calls.append((app_name.value, prompt, session_id))
         if app_name.value == "reviewer":
             return "ZeroDivisionError when participants <= 0"
-        if "READY" in prompt:
-            return "READY"
+        if "boundary" in prompt:
+            return "The use case trusts its caller."
         return "Enforce positive participant count via a domain Value Object."
 
 
@@ -136,6 +128,7 @@ class DeterministicFakeLlm(BaseLlm):
     finish_reason: types.FinishReason | None = None
     thought_only: bool = False
     reply_text: str | None = None
+    usage: types.GenerateContentResponseUsageMetadata | None = None
     history_lengths: tuple[int, ...] = ()
 
     @property
@@ -172,6 +165,7 @@ class DeterministicFakeLlm(BaseLlm):
         yield LlmResponse(
             content=types.Content(role="model", parts=parts),
             finish_reason=self.finish_reason,
+            usage_metadata=self.usage,
             turn_complete=True,
         )
 
@@ -304,7 +298,15 @@ def test_gemini_model_names_get_bounded_retries(agent_module: ModuleType, name: 
     assert isinstance(model, Gemini)
     assert model.model == "gemini-3.8-flash"
     assert model.retry_options is not None
-    assert model.retry_options.attempts == 3
+    # The waits double from `initial_delay`. A quota per minute needs about half a minute in total.
+    options = model.retry_options
+    assert options.attempts is not None
+    assert options.initial_delay is not None
+    assert options.max_delay is not None
+    waits = [
+        min(options.initial_delay * 2**i, options.max_delay) for i in range(options.attempts - 1)
+    ]
+    assert 30 <= sum(waits) < HostCallPolicy().call_timeout_secs / 2
 
 
 @pytest.mark.parametrize("agent_module", [reviewer_agent, architect_agent])
@@ -636,6 +638,7 @@ async def test_open_calls_stop_when_the_script_ends() -> None:
         calls_when_script_ended = len(model.history_lengths)
     assert "[Script Timeout]" in outcome.stderr
     assert len(model.history_lengths) == calls_when_script_ended
+    assert gateway.usage[AppName("reviewer")].calls == calls_when_script_ended
 
 
 async def test_a_call_that_arrives_after_the_script_ended_starts_no_model_call() -> None:
@@ -679,13 +682,91 @@ async def test_time_spent_queued_does_not_use_up_the_call_timeout() -> None:
             DeterministicFakeLlm(model="blank", reply_text="  \n "),
             "no text",
         ),
+        (
+            DeterministicFakeLlm(
+                model="minute-quota",
+                error_code="RESOURCE_EXHAUSTED",
+                error_message="'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel'",
+            ),
+            "Hint: Too many requests in a short time. Wait one minute",
+        ),
+        (
+            DeterministicFakeLlm(
+                model="spending-limit",
+                error_code="RESOURCE_EXHAUSTED",
+                error_message="Your project has exceeded its monthly spending cap.",
+            ),
+            "do not rerun before the limit",
+        ),
     ],
 )
-async def test_incomplete_or_empty_reply_raises(model: DeterministicFakeLlm, message: str) -> None:
+async def test_an_unusable_reply_raises(model: DeterministicFakeLlm, message: str) -> None:
     apps = {AppName("reviewer"): build_reviewer_app(model=model)}
     async with AdkRunnerGateway(apps) as gateway:
         with pytest.raises(RuntimeError, match=message):
             await gateway.ask(AppName("reviewer"), "review")
+
+
+async def test_a_reply_that_was_cut_off_is_part_of_the_error() -> None:
+    """The call is paid, so the script must be able to use the text that arrived."""
+    model = DeterministicFakeLlm(
+        model="cut-off",
+        finish_reason=types.FinishReason.MAX_TOKENS,
+        reply_text="First finding. Second fin" + "x" * 100_000,
+    )
+    async with AdkRunnerGateway({AppName("reviewer"): build_reviewer_app(model=model)}) as gateway:
+        with pytest.raises(RuntimeError, match="First finding") as raised:
+            await gateway.ask(AppName("reviewer"), "review")
+    assert "hidden reasoning" not in str(raised.value)
+    assert len(str(raised.value)) < 10_000
+
+
+async def test_the_gateway_refuses_more_model_calls_than_the_policy_allows() -> None:
+    model = DeterministicFakeLlm(model="counted")
+    async with AdkRunnerGateway(
+        {AppName("reviewer"): build_reviewer_app(model=model)}, policy=HostCallPolicy(max_calls=2)
+    ) as gateway:
+        for _ in range(2):
+            await gateway.ask(AppName("reviewer"), "x")
+        with pytest.raises(RuntimeError, match="at most 2 model calls"):
+            await gateway.ask(AppName("reviewer"), "x")
+    assert len(model.history_lengths) == 2
+
+
+async def test_a_daily_quota_error_stops_the_calls_that_still_wait() -> None:
+    """Each call retries for about half a minute, and no retry can help before the next day."""
+    model = DeterministicFakeLlm(
+        model="daily-quota",
+        delay_secs=0.05,
+        error_code="RESOURCE_EXHAUSTED",
+        error_message="'quotaId': 'GenerateRequestsPerDayPerProjectPerModel'",
+    )
+    async with AdkRunnerGateway(
+        {AppName("reviewer"): build_reviewer_app(model=model)},
+        policy=HostCallPolicy(max_concurrency=1),
+    ) as gateway:
+        errors = await asyncio.gather(
+            *(gateway.ask(AppName("reviewer"), "x") for _ in range(3)), return_exceptions=True
+        )
+    assert all("Hint: The daily quota" in str(error) for error in errors)
+    assert len(model.history_lengths) == 1
+    assert gateway.usage[AppName("reviewer")].calls == 1
+
+
+async def test_the_gateway_adds_up_the_tokens_of_each_app() -> None:
+    usage = types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=100, candidates_token_count=20, thoughts_token_count=5
+    )
+    model = DeterministicFakeLlm(model="metered", usage=usage)
+    async with AdkRunnerGateway({AppName("reviewer"): build_reviewer_app(model=model)}) as gateway:
+        await gateway.ask(AppName("reviewer"), "a")
+        model.finish_reason = types.FinishReason.MAX_TOKENS
+        with pytest.raises(RuntimeError, match="MAX_TOKENS"):
+            await gateway.ask(AppName("reviewer"), "a cut-off reply costs money too")
+    # Google bills thinking tokens as output.
+    assert gateway.usage == {
+        AppName("reviewer"): ModelUsage(calls=2, input_tokens=200, output_tokens=50)
+    }
 
 
 async def test_reply_with_normal_stop_reason_is_returned() -> None:
@@ -695,7 +776,37 @@ async def test_reply_with_normal_stop_reason_is_returned() -> None:
 
 
 @pytest.mark.parametrize(
-    "secret_path", ["node_modules/pkg/.env", ".venv/.env", ".git/.env.local", ".ENV", ".Env.Local"]
+    "secret_path",
+    [
+        "node_modules/pkg/.env",
+        ".venv/.env",
+        ".git/.env.local",
+        ".ENV",
+        ".Env.Local",
+        ".envrc",
+        "deploy/prod.env",
+        "id_rsa",
+        "ssh/id_ed25519",
+        "certs/server.pem",
+        "certs/server.KEY",
+        "store.p12",
+        "store.pfx",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".git-credentials",
+        "credentials.json",
+        "service-account.json",
+        "service_account.json",
+        "terraform.tfstate",
+        "terraform.tfstate.backup",
+        "prod.tfvars",
+        "id_ed25519_sk",
+        "application_default_credentials.json",
+        "release.jks",
+        "release.keystore",
+        "_netrc",
+    ],
 )
 def test_mount_guard_finds_secret_files_in_any_folder_and_letter_case(
     tmp_path: Path, secret_path: str
@@ -706,6 +817,14 @@ def test_mount_guard_finds_secret_files_in_any_folder_and_letter_case(
 
     with pytest.raises(MountConfigurationError, match="secret file"):
         validate_disjoint_mounts((ReadOnlyMount(host_dir=tmp_path, virtual_path="/code"),))
+
+
+@pytest.mark.parametrize(
+    "name", [".env.example", "environment.py", "credentials.py", "id_rsa.pub", "keys.py", "env.ts"]
+)
+def test_mount_guard_accepts_templates_and_normal_source_files(tmp_path: Path, name: str) -> None:
+    (tmp_path / name).write_text("x = 1\n", encoding="utf-8")
+    validate_disjoint_mounts((ReadOnlyMount(host_dir=tmp_path, virtual_path="/code"),))
 
 
 _DOCUMENTED_STDLIB = (
@@ -974,6 +1093,87 @@ async def test_ask_error_that_mentions_a_sandbox_limit_gets_no_limit_hint(messag
     assert "Hint:" not in outcome.stderr
 
 
+class NumberedFakeAgentGateway(FakeAgentGateway):
+    """`FakeAgentGateway` that returns `reply N` for call N, plus optional `padding`."""
+
+    def __init__(self, padding: str = "") -> None:
+        super().__init__()
+        self._padding = padding
+
+    async def ask(self, app_name: AppName, prompt: str, session_id: str | None = None) -> str:
+        if prompt == "fail":
+            raise RuntimeError("upstream failed")
+        await super().ask(app_name, prompt, session_id)
+        return f"reply {len(self.calls)}{self._padding}"
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "[a, b][5]",
+        "import asyncio\nawait asyncio.gather(reviewer.ask('fail'), asyncio.sleep(1))",
+        "import asyncio\nawait asyncio.sleep(30)",
+    ],
+)
+async def test_a_failed_script_shows_the_paid_replies_that_it_did_not_print(ending: str) -> None:
+    outcome = await run_script(
+        "from adk import architect, reviewer\n"
+        "a = await reviewer.ask('x')\nb = await architect.ask('x')\n"
+        f"print('done:', a)\n{ending}",
+        gateway=NumberedFakeAgentGateway(),
+        quota=SandboxQuota(max_wall_duration_secs=1.0),
+    )
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert outcome.stdout == "done: reply 1\n"
+    assert "[Unprinted Replies]" in outcome.stderr
+    assert "--- architect\nreply 2\n" in outcome.stderr
+    assert "reply 1" not in outcome.stderr
+
+
+async def test_unprinted_replies_are_shortened_to_a_total_limit() -> None:
+    outcome = await run_script(
+        "from adk import reviewer\nfor _ in range(10):\n    await reviewer.ask('x')\n1 / 0",
+        gateway=NumberedFakeAgentGateway(padding="y" * 50_000),
+    )
+    assert "reply 1y" in outcome.stderr
+    assert "reply 10y" in outcome.stderr
+    assert len(outcome.stderr) < 20_000
+
+
+async def test_output_overflow_keeps_a_reply_that_the_shortened_output_does_not_show() -> None:
+    outcome = await run_script(
+        "from adk import reviewer\nreply = await reviewer.ask('x')\n"
+        "print('a' * 5000 + reply + 'b' * 5000 + 'c' * 100_000)",
+        gateway=NumberedFakeAgentGateway(),
+    )
+    assert "[Output Limit Exceeded]" in outcome.stderr
+    assert "--- reviewer\nreply 1\n" in outcome.stderr
+
+
+async def test_a_script_without_a_failure_shows_no_unprinted_replies() -> None:
+    outcome = await run_script(
+        "from adk import reviewer\nawait reviewer.ask('x')\nprint('ok')",
+        gateway=NumberedFakeAgentGateway(),
+    )
+    assert (outcome.stdout, outcome.stderr) == ("ok\n", "")
+
+
+@pytest.mark.parametrize(
+    ("code", "hint"),
+    [
+        ("Path('/src/ports.py').read_text(encoding='utf-8')", "without arguments"),
+        ("Path('/src/ports.py').read_text('utf-8')", "without arguments"),
+        ("sorted(Path('/src').glob('*.py'))", "key=str"),
+        ("Path('/src/ports.py').relative_to('/src')", "removeprefix"),
+    ],
+)
+async def test_a_path_function_that_the_sandbox_lacks_gets_a_hint(code: str, hint: str) -> None:
+    """Coding agents write these often, and the type check accepts them."""
+    outcome = await run_script(f"from pathlib import Path\n{code}", gateway=FakeAgentGateway())
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert hint in outcome.stderr.partition("Hint:")[2]
+
+
 async def test_heap_overflow_is_not_labeled_as_output_overflow() -> None:
     outcome = await run_script('s = "a" * 40_000_000\nprint(len(s))', gateway=FakeAgentGateway())
 
@@ -985,8 +1185,9 @@ async def test_heap_overflow_is_not_labeled_as_output_overflow() -> None:
 
 async def test_suspension_limit_error_includes_hint() -> None:
     outcome = await run_script(
-        'from adk import reviewer\nfor i in range(101):\n    await reviewer.ask("x")',
+        'from adk import reviewer\nfor i in range(11):\n    await reviewer.ask("x")',
         gateway=FakeAgentGateway(),
+        quota=SandboxQuota(max_suspensions=10),
     )
 
     assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
@@ -997,7 +1198,8 @@ async def test_suspension_limit_error_includes_hint() -> None:
 async def test_each_file_operation_costs_a_suspension_but_one_rglob_lists_a_whole_tree(
     tmp_path: Path,
 ) -> None:
-    file_count = SandboxQuota().max_suspensions + 1
+    quota = SandboxQuota(max_suspensions=20)
+    file_count = quota.max_suspensions + 1
     for i in range(file_count):
         (tmp_path / f"m{i}.py").write_text("", encoding="utf-8")
     script = (
@@ -1007,7 +1209,7 @@ async def test_each_file_operation_costs_a_suspension_but_one_rglob_lists_a_whol
 
     async def run(code: str) -> ExecutionOutcome:
         mounts = (ReadOnlyMount(host_dir=tmp_path, virtual_path="/shop"),)
-        return await run_script(code, mounts=mounts, gateway=FakeAgentGateway())
+        return await run_script(code, mounts=mounts, gateway=FakeAgentGateway(), quota=quota)
 
     listed = await run(script)
     assert listed.stdout == f"{file_count}\n", listed.stderr
@@ -1016,7 +1218,20 @@ async def test_each_file_operation_costs_a_suspension_but_one_rglob_lists_a_whol
     assert "one rglob() call lists a whole folder tree" in checked.stderr
 
 
-async def test_documented_number_of_parallel_calls_fits_in_the_suspension_limit() -> None:
+async def test_a_script_can_read_a_project_with_hundreds_of_files(tmp_path: Path) -> None:
+    for i in range(300):
+        (tmp_path / f"m{i}.py").write_text("x = 1\n" * 100, encoding="utf-8")
+    outcome = await run_script(
+        "from pathlib import Path\nfrom adk import reviewer\n"
+        "texts = [path.read_text() for path in Path('/shop').rglob('*.py')]\n"
+        "await reviewer.ask(''.join(texts))\nprint(len(texts))",
+        mounts=(ReadOnlyMount(host_dir=tmp_path, virtual_path="/shop"),),
+        gateway=FakeAgentGateway(),
+    )
+    assert outcome.stdout == "300\n", outcome.stderr
+
+
+async def test_documented_number_of_calls_is_the_real_limit_and_fits_in_the_suspensions() -> None:
     """Replies that arrive one by one cost the most, so each reply here takes a bit longer."""
 
     class StaggeredFakeAgentGateway(FakeAgentGateway):
@@ -1025,8 +1240,9 @@ async def test_documented_number_of_parallel_calls_fits_in_the_suspension_limit(
             return prompt
 
     agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    documented = re.search(r"at most (\d+) parallel `ask\(\)` calls", agents_md)
+    documented = re.search(r"at most (\d+) `ask\(\)` calls", agents_md)
     assert documented is not None
+    assert int(documented.group(1)) == HostCallPolicy().max_calls
     outcome = await run_script(
         "import asyncio\nfrom adk import reviewer\n"
         f"calls = [reviewer.ask(str(i)) for i in range({documented.group(1)})]\n"
@@ -1117,12 +1333,12 @@ from pathlib import Path
 from adk import architect, reviewer
 
 code_text = Path("/src/service.py").read_text()
-r1, r2 = await asyncio.gather(
-    reviewer.ask(f"List bugs in 1 line:\\n{code_text}"),
-    architect.ask("Reply with only the word READY."),
+bugs, design = await asyncio.gather(
+    reviewer.ask(f"{code_text}\\n\\nList bugs in 1 line."),
+    architect.ask(f"{code_text}\\n\\nName the weakest boundary in 1 line."),
 )
-plan = await architect.ask(f"Propose a 1-sentence fix for: {r1}")
-print(f"{r2.strip()} | {plan.strip()}")
+plan = await architect.ask(f"{bugs}\\n\\nPropose a 1-sentence fix.")
+print(f"{design.strip()} | {plan.strip()}")
 """
 
 
@@ -1132,7 +1348,8 @@ async def test_parallel_multi_app_and_chained_pipeline_offline() -> None:
     assert outcome.exit_code == ExitStatus.OK
     assert len(fake_gateway.calls) == 3
     assert outcome.stdout.strip() == (
-        "READY | Enforce positive participant count via a domain Value Object."
+        "The use case trusts its caller. | "
+        "Enforce positive participant count via a domain Value Object."
     )
 
 
@@ -1153,6 +1370,48 @@ async def test_missing_api_key_error_points_to_env_setup(
     assert "No API key was provided" in outcome.stderr
     assert "Hint:" in outcome.stderr
     assert ".env.example" in outcome.stderr
+
+
+_FAKE_LLM_AGENT_SOURCE = """from google.adk.agents import Agent
+from google.adk.apps import App
+from google.adk.models import BaseLlm, LlmCapabilities, LlmResponse
+from google.genai import types
+
+
+class FakeLlm(BaseLlm):
+    @property
+    def capabilities(self):
+        return LlmCapabilities(output_schema_and_tools=False)
+
+    async def generate_content_async(self, llm_request, stream=False):
+        yield LlmResponse(
+            content=types.Content(role="model", parts=[types.Part(text="hello")]),
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=12000, candidates_token_count=300, thoughts_token_count=40
+            ),
+        )
+
+
+root_agent = Agent(name="fake_agent", model=FakeLlm(model="fake"))
+app = App(name="fake", root_agent=root_agent)
+"""
+
+
+async def test_each_run_reports_its_model_calls_and_tokens(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    _write_minimal_app(tmp_path / "adk_apps", "fake", _FAKE_LLM_AGENT_SOURCE)
+    outcome = await run_script(
+        "from adk import fake\nprint(await fake.ask('hi'))", repo_root=tmp_path
+    )
+    assert (outcome.exit_code, outcome.stdout) == (ExitStatus.OK, "hello\n"), outcome.stderr
+    assert outcome.stderr == "[Usage] fake: calls=1 input_tokens=12000 output_tokens=340\n"
+
+
+async def test_a_run_without_a_model_call_reports_no_usage(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    _write_minimal_app(tmp_path / "adk_apps", "healthy", _HEALTHY_AGENT_SOURCE)
+    outcome = await run_script("print('ok')", repo_root=tmp_path)
+    assert (outcome.stdout, outcome.stderr) == ("ok\n", "")
 
 
 _SDK_LOGGER_NAMES = ("google_adk", "google_genai")
@@ -1181,11 +1440,18 @@ def test_quiet_sdk_logging_keeps_adk_and_genai_records_off_stderr(
 
 
 @pytest.mark.usefixtures("restore_sdk_loggers")
-def test_debug_sdk_logging_keeps_adk_records(caplog: pytest.LogCaptureFixture) -> None:
+def test_debug_sdk_logging_shows_adk_records_and_retried_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The GenAI client logs each error that it retries as INFO. A timeout hides this error."""
     configure_sdk_logging(debug=True)
     logging.getLogger("google_adk.workflow._node_runner").error("adk traceback detail")
+    logging.getLogger("google_genai._api_client").info("Retrying after 503 UNAVAILABLE")
 
-    assert [record.getMessage() for record in caplog.records] == ["adk traceback detail"]
+    assert [record.getMessage() for record in caplog.records] == [
+        "adk traceback detail",
+        "Retrying after 503 UNAVAILABLE",
+    ]
 
 
 class _InteractiveTerminal(io.StringIO):
@@ -1197,7 +1463,7 @@ class _InteractiveTerminal(io.StringIO):
 
 
 def test_read_script_reads_a_pipe_and_shows_usage_on_an_interactive_terminal() -> None:
-    assert read_script([], io.StringIO("print(1)\n")) == "print(1)\n"
+    assert read_script([], io.StringIO("print(1)\n")) == ScriptInput("print(1)\n")
     with pytest.raises(ScriptInputError, match="No script on stdin"):
         read_script([], _InteractiveTerminal())
 
@@ -1206,16 +1472,28 @@ def test_read_script_reads_a_utf8_file_with_or_without_a_byte_order_mark(tmp_pat
     script = tmp_path / "script.py"
     for encoding in ("utf-8", "utf-8-sig"):
         script.write_text("print('café → €')\n", encoding=encoding)
-        assert read_script([str(script)], _InteractiveTerminal()) == "print('café → €')\n"
+        assert read_script([str(script)], _InteractiveTerminal()).code == "print('café → €')\n"
 
 
-def test_read_script_rejects_missing_files_extra_arguments_and_other_file_types(
+def test_read_script_passes_arguments_and_reads_the_pipe_only_for_a_dash(tmp_path: Path) -> None:
+    """Without the dash, a terminal that never closes its pipe would block the runner forever."""
+    script = tmp_path / "script.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+
+    plain = read_script([str(script), "/shop/a.py"], _InteractiveTerminal())
+    assert plain == ScriptInput("print(1)\n", args=("/shop/a.py",))
+
+    piped = read_script([str(script), "/shop/a.py", "-"], io.StringIO("diff --git\n"))
+    assert piped == ScriptInput("print(1)\n", args=("/shop/a.py", "-"), piped_text="diff --git\n")
+    with pytest.raises(ScriptInputError, match="No text on stdin"):
+        read_script([str(script), "-"], _InteractiveTerminal())
+
+
+def test_read_script_rejects_missing_files_and_other_file_types(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(ScriptInputError, match="Cannot read"):
         read_script([str(tmp_path / "missing.py")], io.StringIO())
-    with pytest.raises(ScriptInputError, match="at most one script file"):
-        read_script(["a.py", "b.py"], io.StringIO())
 
     # A syntax error quotes the script, so a secret file passed as a script would leak.
     env_file = tmp_path / ".env"
@@ -1265,6 +1543,17 @@ def _run_cli(
     return _run_python(
         "-m", "agent_bridge.run_adk_sandbox", *args, stdin=stdin, timeout_secs=timeout_secs
     )
+
+
+def test_cli_gives_a_script_its_arguments_and_the_piped_text(tmp_path: Path) -> None:
+    """A changed file can have another encoding: one odd character must not stop a review."""
+    script = tmp_path / "script.py"
+    script.write_text(
+        "from adkbox import args, piped_text\nprint(args, repr(piped_text))", encoding="utf-8"
+    )
+    done = _run_cli(str(script), "/shop", "-", stdin="café €\n".encode() + b"caf\xe9\n")
+    assert done.returncode == ExitStatus.OK, done.stderr
+    assert done.stdout.decode("utf-8").strip() == "('/shop', '-') 'café €\\ncaf\ufffd\\n'"
 
 
 @pytest.mark.parametrize("encoding", ["utf-16", "cp1252"])
@@ -1369,8 +1658,8 @@ def test_documented_powershell_pipes_keep_non_ascii_text() -> None:
     assert pipes
 
 
-def test_documented_auto_approve_rules_match_only_the_runner_itself() -> None:
-    """An unanchored rule also approves a harmful command that merely mentions the runner."""
+def test_documented_auto_approve_rules_match_only_a_script_file_with_plain_arguments() -> None:
+    """Every other form can run another command, or send a file that the user did not see."""
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     rules = re.findall(r'^\s*("/.*run_adk_sandbox.*/"): true', readme, re.M)
     patterns = [json.loads(rule)[1:-1] for rule in rules]
@@ -1378,10 +1667,22 @@ def test_documented_auto_approve_rules_match_only_the_runner_itself() -> None:
         ".venv/bin/python -m agent_bridge.run_adk_sandbox",
         r".venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox",
     ]
-    assert len(patterns) == len(runners)
-    for runner in runners:
-        assert any(re.search(pattern, runner) for pattern in patterns)
-        assert not any(re.search(pattern, f"rm -r work # {runner}") for pattern in patterns)
+    approved = ("RUNNER recipes/review.py /src/service.py", "RUNNER tmp/script.py")
+    refused = (
+        "RUNNER",
+        "RUNNER < credentials",
+        "RUNNER recipes/review.py -",
+        "RUNNER recipes/review.py - < credentials",
+        'RUNNER recipes/review.py "$(cat credentials)"',
+        "RUNNER recipes/review.py `cat credentials`",
+        "RUNNER recipes/review.py /src; rm -r work",
+        "rm -r work # RUNNER recipes/review.py",
+    )
+    for pattern, runner in zip(patterns, runners, strict=True):
+        for command in approved:
+            assert re.search(pattern, command.replace("RUNNER", runner)), command
+        for command in refused:
+            assert not re.search(pattern, command.replace("RUNNER", runner)), command
 
 
 def _require_live_api_key() -> None:

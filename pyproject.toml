@@ -38,10 +38,10 @@ preview = true
 explicit-preview-rules = true
 
 [tool.ruff.lint.isort]
-known-first-party = ["adk_apps", "agent_bridge", "src"]
+known-first-party = ["adk_apps", "agent_bridge", "evals", "src"]
 
 [tool.pyrefly]
-project-includes = ["adk_apps", "agent_bridge", "src", "tests"]
+project-includes = ["adk_apps", "agent_bridge", "evals", "src", "tests"]
 python-version = "3.12"
 
 [tool.pytest.ini_options]

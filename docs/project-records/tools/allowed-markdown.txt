@@ -1,2 +1,3 @@
 # Extra Markdown files of this project. One glob on each line.
 docs/outer-sandbox.md
+docs/personal-skill/SKILL.md
