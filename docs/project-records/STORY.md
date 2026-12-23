@@ -26,3 +26,10 @@ Format:
 - What happened: CI passed on Windows, Linux and macOS. It found a self-test that failed only on Windows. An unstable test showed a real bug: a model call could start after the script had ended. GitHub often had no free Mac, so some runs show a cancelled macOS job.
 - What changed our mind: the apps could review only the sample code. The user can now add folders of other projects, see decision `2026-12-22-read-other-projects-through-a-setting`.
 - Where we stand now: no real Gemini answer and no real Copilot session on Windows is proven yet. Left for later: sessions that survive a run, an allowlist of apps, and a short console command. Details: `_docs/adkbox_audit_and_roadmap.md` in commit `5ff014f`.
+
+## 2026-12-23: review your own changes in any project (f61514a)
+- Where we stood: a script could read other projects through a setting. It could not review uncommitted changes, and each agent wrote its own review script.
+- What we set out to do: make the review of changes work in any project, without a setting, and check what the model reports.
+- What happened: `recipes/review.py` now reviews files, folders and diffs, and lists a finding apart when its quoted code does not exist. A personal skill brings it to all projects. The runner refuses more names of secret files. `evals/` can count the known bugs that `reviewer` finds.
+- What changed our mind: one ready-made script replaced the scripts of the agents, see decision `2026-12-23-review-changes-with-a-ready-made-script`. One limit for model calls and file reads was too low, see decision `2026-12-23-limit-model-calls-and-file-reads-separately`.
+- Where we stand now: the offline tests pass on Windows, macOS and Linux. No real Gemini review has finished yet: the model was overloaded, and then the free quota per minute was used up. No real Copilot session on Windows is proven yet.

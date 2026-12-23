@@ -53,7 +53,8 @@ Three folders support them:
   is in the file.
 - `evals/`: samples with known bugs, and a counter for what `reviewer` finds. Run it before and after
   a change of the reviewer instruction or the model. The samples must not name their bugs.
-- `docs/personal-skill/`: the skill that a user installs for all projects. It starts the runner with
+- `docs/personal-skill/`: the skill that a user installs for all projects. The installed skill is a copy:
+  after a change here, tell the user to run the install command again. It starts the runner with
   `-I`. Without it, Python imports modules from the project that is open, outside the sandbox. On
   Windows it also sets `NoDefaultCurrentDirectoryInExePath`, or `cmd` starts a `git.bat` from there.
 

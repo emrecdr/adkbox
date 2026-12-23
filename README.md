@@ -405,7 +405,7 @@ $skill = [IO.File]::ReadAllText("$PWD\docs\personal-skill\SKILL.md").Replace("<A
 [IO.File]::WriteAllText("$HOME\.copilot\skills\adkbox\SKILL.md", $skill)
 ```
 
-For Claude Code, use `.claude` instead of `.copilot`. Then open your project and ask: *"Use adkbox to review my changes."* Run the command again when you move this repository.
+For Claude Code, use `.claude` instead of `.copilot`. For Gemini CLI, use `.gemini`. Then open your project and ask: *"Use adkbox to review my changes."* The installed skill is a copy. Run the command again when you move this repository, or when `docs/personal-skill/SKILL.md` changes.
 
 **Whole files and folders.** By default, a script can read only the sample code in `/src`. Name the source folders of your own projects in `.env`, without quotes:
 

@@ -33,3 +33,4 @@ The apps can review real projects. More private code can reach Google, so the RE
 
 - 2026-12-23: the runner now refuses more names of secret files, such as `*.pem` and `credentials.json`. The user approved this change of RULE-003.
 - 2026-12-23: `cacert.pem` is allowed again. It holds only public certificates, and it blocked most projects with a Python environment. The user approved this change of RULE-003.
+- 2026-12-23: the auto-approve rule in the README no longer matches a command with options. The main reason against a command option stays: the coding agent would choose the folder.
