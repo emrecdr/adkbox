@@ -299,7 +299,9 @@ def confirm(finding: Finding, sources: list[Source]) -> bool:
     quoted_line = re.compile(rf"^(\d+)\|.*{words}", re.M)
     places: list[int] = []
     for source in sources:
-        if source.name == finding.file:
+        # Gemini sometimes leaves out the first `/` of the name.
+        if source.name.lstrip("/") == finding.file.lstrip("/"):
+            finding.file = source.name
             places += [int(number) for number in quoted_line.findall(source.listing)]
     if places:
         finding.line = min(places, key=lambda place: abs(place - finding.line))

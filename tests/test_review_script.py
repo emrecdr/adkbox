@@ -100,6 +100,14 @@ async def test_a_wrong_line_number_is_corrected_from_the_quoted_code(shop: Path)
     assert "[HIGH] /shop/orders.py:2 " in outcome.stdout
 
 
+async def test_a_file_name_without_its_first_slash_is_still_confirmed(shop: Path) -> None:
+    """A real Gemini reply named the file this way, and its correct finding was not confirmed."""
+    outcome = await _review(
+        shop, CannedGateway(finding_line(file="shop/orders.py")), "/shop/orders.py"
+    )
+    assert "[HIGH] /shop/orders.py:2 " in outcome.stdout
+
+
 @pytest.mark.parametrize(
     "changes",
     [
