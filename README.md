@@ -2,7 +2,7 @@
 
 **A second opinion from Gemini on your code, inside the coding agent you already use. Plus your own review apps.**
 
-GitHub Copilot, Gemini CLI or Claude Code runs one local command. The `reviewer` app sends your change to Gemini. ADK Box checks that each quoted line is really in your code, and returns a short list. Example output:
+GitHub Copilot, Claude Code or Antigravity CLI runs one local command. The `reviewer` app sends your change to Gemini. ADK Box checks that each quoted line is really in your code, and returns a short list. Example output:
 
 ```text
 $ git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -
@@ -315,9 +315,9 @@ Exit codes Copilot will see:
 
 Gemini Code Assist's agent mode reads [`GEMINI.md`](./GEMINI.md), which imports `@./AGENTS.md`. The setup, prompts and troubleshooting above apply unchanged. Open the repository root, switch Gemini Code Assist chat to agent mode, and use the same "Use adkbox …" prompts.
 
-## Using ADK Box with Gemini CLI
+## Using ADK Box with Antigravity CLI or Gemini CLI
 
-Run `gemini` from the repository root. Run `/memory show` to confirm the `AGENTS.md` instructions are loaded, then use the same "Use adkbox …" prompts. Enable Gemini CLI's own sandbox with the settings in [`docs/outer-sandbox.md`](./docs/outer-sandbox.md).
+Google [replaced Gemini CLI with Antigravity CLI](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/). Gemini CLI still works with a company license or a paid API key. Run `agy` or `gemini` from the repository root, and use the same "Use adkbox …" prompts. Both read `AGENTS.md`. Their sandbox settings are in [`docs/outer-sandbox.md`](./docs/outer-sandbox.md).
 
 ---
 
@@ -366,7 +366,7 @@ The codebase applies a **lean, flat blend of Hexagonal (Ports & Adapters), Clean
 │   ├── test_review_script.py       # Runs recipes/review.py and the personal skill, offline
 │   └── test_review_quality.py      # Checks the counting in evals/, offline
 └── docs/
-    ├── outer-sandbox.md            # Optional VS Code & Gemini CLI sandbox settings
+    ├── outer-sandbox.md            # Optional sandbox settings of VS Code, Antigravity CLI and Gemini CLI
     ├── personal-skill/             # Template of the skill that you install for all your projects
     └── project-records/            # Vision, hard rules, architecture, story, decisions & lessons
 ```
@@ -405,7 +405,7 @@ $skill = [IO.File]::ReadAllText("$PWD\docs\personal-skill\SKILL.md").Replace("<A
 [IO.File]::WriteAllText("$HOME\.copilot\skills\adkbox\SKILL.md", $skill)
 ```
 
-For Claude Code, use `.claude` instead of `.copilot`. For Gemini CLI, use `.gemini`. Then open your project and ask: *"Use adkbox to review my changes."* The installed skill is a copy. Run the command again when you move this repository, or when `docs/personal-skill/SKILL.md` changes.
+For Claude Code, use `.claude` instead of `.copilot`. For Antigravity CLI or Gemini CLI, use `.gemini`. Then open your project and ask: *"Use adkbox to review my changes."* The installed skill is a copy. Run the command again when you move this repository, or when `docs/personal-skill/SKILL.md` changes.
 
 **Whole files and folders.** By default, a script can read only the sample code in `/src`. Name the source folders of your own projects in `.env`, without quotes:
 
@@ -415,7 +415,7 @@ ADKBOX_EXTRA_MOUNTS=/shop=C:\work\shop\src;/api=C:\work\api\src
 
 On macOS, write for example `/shop=/Users/me/work/shop/src`. In a `.env` file, a space before `#` starts a comment. When a folder name contains them, put the whole value in single quotes: `'/shop=C:\work\shop #2\src'`. Without the quotes, the runner could read a different folder. Then ask Copilot: *"Use adkbox to review `/shop/orders.py`."* Scripts can read these folders, but never change them.
 
-- **Choose a source folder, not a whole project.** The runner refuses a folder that contains a file with the name of a secret file, at any depth: `.env` and `.env.*`, private keys such as `*.pem` and `id_rsa`, and login files such as `.npmrc` and `credentials.json`. Templates such as `.env.example` and the public certificate file `cacert.pem` are allowed. The runner checks names, not content: it does not see a password inside a source file. It also does not check a diff that you pipe in.
+- **Choose a source folder, not a whole project.** The runner refuses a folder that contains a file with the name of a secret file, at any depth: `.env` and `.env.*`, private keys such as `*.pem` and `id_rsa`, and login files such as `.npmrc` and `credentials.json`. Templates such as `.env.example` and the public certificate file `cacert.pem` are allowed. The runner checks names, not content, and it does not check a diff that you pipe in. The review script `recipes/review.py` also hides keys and tokens with a known form, such as those of Azure DevOps, Azure, GitHub and Google. It cannot recognize a normal password.
 - **Your code goes to Google.** A script sends the text that it passes to `ask()` to the Gemini API. With a free key, Google can use this text to improve its products, and people can read it. Different rules apply to a key with active billing, and to users in the European Economic Area, Switzerland and the United Kingdom. Read [Google's terms](https://aistudio.google.com/docs/terms) before you send confidential code.
 
 To make a folder of this repository readable for everybody, append disjoint `(relative_host_dir, virtual_posix_path)` pairs (for example, `("tests", "/tests")`) to `DEFAULT_READ_ONLY_MOUNTS` in [`agent_bridge/run_adk_sandbox.py`](./agent_bridge/run_adk_sandbox.py). Never mount the repository root (`.`). The same rule for secret files applies.

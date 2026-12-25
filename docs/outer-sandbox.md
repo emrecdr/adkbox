@@ -63,6 +63,10 @@ On macOS, this sandbox blocks the certificate service of the system. Gemini call
 }
 ```
 
+## Antigravity CLI (`~/.gemini/antigravity-cli/settings.json`)
+
+The [sandbox of Antigravity CLI](https://antigravity.google/docs/sandbox/) is off, unless you set `enableTerminalSandbox` or use `auto` mode. It blocks `.env` files and the network. The runner needs both, so allow the runner command to run outside this sandbox when the CLI asks. This text follows Google's documentation: ADK Box was not tested with Antigravity CLI yet.
+
 ## Gemini CLI Outer Sandbox (`~/.gemini/settings.json` or `.gemini/settings.json`)
 
 Enable Gemini CLI's built-in execution sandbox (Seatbelt `sandbox-exec` on macOS; low-integrity sandbox on Windows) alongside `.geminiignore`:

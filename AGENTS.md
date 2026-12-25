@@ -2,14 +2,14 @@
 
 When the user asks to "use adkbox" or mentions the local `reviewer` / `architect` ADK apps, run them through this sandbox runner instead of answering yourself. Pipe a short Python script into the runner (do **not** use `uv run` inside sandboxed terminals):
 - **macOS / Linux:** `.venv/bin/python -m agent_bridge.run_adk_sandbox`
-- **Windows (PowerShell):** `.venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox`. Run `$OutputEncoding = [Text.Encoding]::UTF8` before the pipe. Without it, Windows PowerShell 5.1 turns every non-ASCII character of the script into `?`, with no error.
+- **Windows (PowerShell):** `.venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox`. Run `$OutputEncoding = [Text.Encoding]::UTF8` before the pipe. Without it, Windows PowerShell 5.1 silently turns every non-ASCII character into `?`.
 - **Script file instead of a pipe:** save the script as a UTF-8 `.py` file and add its path as the first argument. Use this when the terminal breaks a multi-line pipe. The script reads later arguments, and with a `-` also the piped text, with `from adkbox import args, piped_text`.
 
-To review code, use the ready-made script `recipes/review.py` before you write your own. It checks that each quoted line is in the code, and prints severity, `file:line`, problem and fix:
+To review code, run `recipes/review.py` instead of your own script. It checks each quoted line, and prints severity, `file:line`, problem and fix:
 - **Files or folders:** `.venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py /src/service.py`
-- **Uncommitted changes:** `git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -`. On Windows, put the whole line in `cmd /c '...'`, because a pipe of Windows PowerShell changes the text. This diff leaves out files that Git does not track.
+- **Uncommitted changes:** `git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -`. On Windows, put the whole line in `cmd /c '...'`, because a pipe of Windows PowerShell changes the text. This diff leaves out new files (`git ls-files --others --exclude-standard`): review each one with `--no-index /dev/null FILE` in place of `HEAD`.
 
-Available pre-registered virtual modules (type-checked with `ty` before execution):
+Available virtual modules (type-checked with `ty` before execution):
 - `from adk import reviewer, architect`
 - `await reviewer.ask(prompt: str, session_id: str | None = None) -> str` — Code review in any language: bugs, edge cases, security problems and missing error handling.
 - `await architect.ask(prompt: str, session_id: str | None = None) -> str` — Lean Hexagonal/Clean/DDD design and refactoring plans without ceremony.

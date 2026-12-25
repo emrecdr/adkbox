@@ -256,6 +256,79 @@ async def test_a_diff_sends_only_source_files_and_names_the_others(shop: Path) -
     assert "folders such as build" in outcome.stdout
 
 
+# The parts are joined here, so that no secret scanner takes this file for a leak.
+_FAKE_KEYS = {
+    "Azure DevOps token": "a1B2" * 19 + "AZDO" + "c3D4",
+    "Azure storage key": "AccountKey=" + "Ab1+" * 21 + "Ab==",
+    "Azure service bus key": "SharedAccessKey=" + "Ab1/" * 10 + "Abc=",
+    "Azure client secret": "abc8" + "Q~" + "dEf.3-h~" * 4,
+    "Google key": "AQ" + "." + "Ab8_" * 12,
+    "older Google key": "AI" + "za" + "Sy1-x" * 7,
+    "GitHub token": "gh" + "p_" + "aB3d" * 9,
+    "fine-grained GitHub token": "github" + "_pat_" + "aB3_" * 20,
+    "Anthropic key": "sk-" + "ant-" + "api03-" + "aB3_" * 12,
+    "OpenAI key": "sk-" + "proj-" + "aB3_" * 12,
+}
+
+
+@pytest.mark.parametrize("key", _FAKE_KEYS.values(), ids=_FAKE_KEYS)
+async def test_a_key_inside_the_code_is_hidden_from_the_model(shop: Path, key: str) -> None:
+    """The runner checks only file names, and a review often runs before the commit."""
+    line = f'client = connect("{key}", retries=3)'
+    finding = finding_line(file="app.py", quote='client = connect("[HIDDEN KEY]", retries=3)')
+    gateway = CannedGateway(finding)
+    outcome = await _review(shop, gateway, "-", piped_text=_new_file_diff("b/app.py", line))
+
+    assert outcome.exit_code == ExitStatus.OK, outcome.stderr
+    assert key not in gateway.prompts[0]
+    assert '1|+client = connect("[HIDDEN KEY]", retries=3)' in gateway.prompts[0]
+    # The model can still report the line, and the user learns about the key without the model.
+    assert "[HIGH] app.py:1 " in outcome.stdout
+    assert "Hid a key or token in app.py" in outcome.stdout
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+async def test_a_private_key_is_hidden_and_the_line_numbers_stay(shop: Path, line_end: str) -> None:
+    label = "RSA PRIVATE" + " KEY-----"
+    lines = (
+        f'PEM = """-----BEGIN {label}',
+        "MIIEow+/IBAAK",
+        "CAQEA==",
+        f'-----END {label}"""',
+        "print(1 / 0)",
+        "",
+    )
+    (shop / "sign.py").write_bytes(line_end.join(lines).encode())
+    gateway = CannedGateway(finding_line(file="/shop/sign.py", quote="print(1 / 0)"))
+    outcome = await _review(shop, gateway, "/shop/sign.py")
+    assert "MIIEow" not in gateway.prompts[0]
+    assert "CAQEA" not in gateway.prompts[0]
+    assert "[HIGH] /shop/sign.py:5 " in outcome.stdout
+
+
+async def test_code_that_only_looks_like_a_key_is_not_hidden(shop: Path) -> None:
+    lines = (
+        "login(user=user, password=password, AccountKey=load_account_key())",
+        "task-runner-for-the-nightly-export-of-all-orders",
+        'START, END = "-----BEGIN PRIVATE' + ' KEY-----", read_end()',
+        "sha = '3f786850e387550fdab836ed7e6dc881de23001b'",
+    )
+    gateway = CannedGateway("NONE")
+    outcome = await _review(shop, gateway, "-", piped_text=_new_file_diff("b/app.py", *lines))
+    assert all(line in gateway.prompts[0] for line in lines)
+    assert "Hid a key" not in outcome.stdout
+
+
+async def test_capital_letters_in_a_file_name_do_not_change_the_choice(shop: Path) -> None:
+    """Windows ignores the case of a name, so both spellings of these names are common there."""
+    diff = _new_file_diff("b/.ENV.php", "secret") + _new_file_diff("b/sql/Orders.SQL", "SELECT 1")
+    gateway = CannedGateway("NONE")
+    outcome = await _review(shop, gateway, "-", piped_text=diff)
+    assert "secret" not in gateway.prompts[0]
+    assert "SELECT 1" in gateway.prompts[0]
+    assert "Skipped .ENV.php: " in outcome.stdout
+
+
 async def test_a_diff_with_many_other_files_keeps_the_report_short(shop: Path) -> None:
     """Output past the limit of the runner would lose a report that is already paid."""
     data = "".join(_new_file_diff(f"b/data/{'long' * 20}/{i}.json", "1") for i in range(1_000))

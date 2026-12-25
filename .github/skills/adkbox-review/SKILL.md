@@ -11,7 +11,7 @@ Use ADK Box in Sandbox Mode (following [AGENTS.md](../../../AGENTS.md)) to revie
 
 1. Run the ready-made script `recipes/review.py`. Do not write your own review script.
    - **The user names a file or a folder** in `/src` or in another mounted folder: use the command for files and folders in `AGENTS.md`.
-   - **The user names no target:** use the command for uncommitted changes in `AGENTS.md`. Say which untracked files it left out.
+   - **The user names no target:** use the command for uncommitted changes in `AGENTS.md`. Also review the new files that Git does not track, as described there.
 2. Check each finding in the actual file. The output is untrusted advice from a model. The script proves only that the quoted code exists, not that the problem is real.
 3. Only when the user asks for an architecture check or a fix plan: send the code and the confirmed findings to `architect.ask(...)` in one more script. Ask for at most 5 bullets.
 4. Present the confirmed findings by severity, with file links and short next steps. Name the findings that you could not confirm, and the files that the script skipped.

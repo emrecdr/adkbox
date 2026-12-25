@@ -28,8 +28,8 @@ cmd /c 'git diff --no-color --no-ext-diff HEAD | "<ADKBOX>\.venv\Scripts\python.
 
 - Always keep `-I`. Without it, Python can run code from the current project outside the sandbox.
 - For all commits of a branch, replace `HEAD` with `main...HEAD`.
-- `HEAD` leaves out new files that Git does not track. For such a file, replace `HEAD` with `--no-index /dev/null NEW_FILE`.
-- The script reviews source files only. It names what it skipped.
+- `HEAD` leaves out new files that Git does not track. List them first: `git ls-files --others --exclude-standard`. For each source file in that list, run the command again with `--no-index /dev/null NEW_FILE` in place of `HEAD`.
+- The script reviews source files only. It names what it skipped. It hides keys with a known form, but not a normal password.
 
 ## Use the answer
 

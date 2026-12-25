@@ -36,6 +36,21 @@ CODE_FILE = re.compile(
 SKIPPED_FOLDER = re.compile(
     r"((?:.*?/)?(?:node_modules|\.venv|venv|\.git|__pycache__|dist|build|vendor))/"
 )
+# Keys and tokens with a known form. The check of the runner sees only file names. A password
+# without a known form stays visible. Do not use `\w` here: it holds the letters of all languages,
+# and with the repeats below, the pattern then needs too much of the memory of the sandbox.
+HIDDEN_KEY = "[HIDDEN KEY]"
+KEY = re.compile(
+    r"[A-Za-z0-9]{70,}AZDO[A-Za-z0-9]{4,5}"  # Azure DevOps
+    r"|(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/]{40,}={0,2}"  # Azure connection strings
+    r"|[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34}"  # Azure client secrets
+    r"|AIza[A-Za-z0-9_-]{35}|AQ\.[A-Za-z0-9_-]{40,}"  # Google
+    r"|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}"  # GitHub
+    r"|sk-(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}"  # Anthropic and OpenAI
+    # The text between the two marks also holds the line numbers of the listing.
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[A-Za-z0-9_+/=| \t\r\n\\\"'-]*?"
+    r"-----END [A-Z ]*PRIVATE KEY-----"
+)
 
 UNREADABLE = (
     "Cannot read this diff. Create it with `git diff --no-color --no-ext-diff`, "
@@ -79,10 +94,11 @@ def compact(text: str) -> str:
 
 def is_source_file(name: str) -> bool:
     # `.env.php` holds secrets, and a diff has no check for secret files.
+    file_name = name.split("/")[-1].lower()
     return (
-        bool(CODE_FILE.fullmatch(name))
+        bool(CODE_FILE.fullmatch(file_name))
         and not SKIPPED_FOLDER.match(name)
-        and not name.split("/")[-1].startswith(".env")
+        and not file_name.startswith(".env")
     )
 
 
@@ -99,6 +115,16 @@ def is_too_large(name: str, text: str, notes: list[str]) -> bool:
         return False
     notes.append(f"Skipped {name}: the file is too large.")
     return True
+
+
+def hide_keys(sources: list[Source], notes: list[str]) -> None:
+    names: list[str] = []
+    for source in sources:
+        if KEY.search(source.listing):
+            source.listing = KEY.sub(HIDDEN_KEY, source.listing)
+            names.append(source.name)
+    if names:
+        notes.append(f"Hid a key or token in {short_list(names)}. Remove it from the code.")
 
 
 def diff_name(header: str) -> str:
@@ -347,6 +373,7 @@ async def main() -> None:
         )
         raise ValueError("\n".join([hint, *notes]))
 
+    hide_keys(sources + changed, notes)
     batches = [(batch, "") for batch in make_batches(sources)]
     batches += [(batch, DIFF_NOTE) for batch in make_batches(changed)]
     if len(batches) > MAX_CALLS:
