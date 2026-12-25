@@ -7,6 +7,8 @@ disable-model-invocation: true
 
 # Scaffold a New ADK App
 
+This repository is public. When the app is only for the user or their company, create it in their own folder instead (README, "Keep Your Own Apps Outside This Repository"), and skip steps 3 and 4.
+
 Scaffold a new standalone Google ADK application in `adk_apps/` following the `adkbox-app-and-bridge-dev` skill and `.github/instructions/adk-apps.instructions.md`.
 
 Checklist:

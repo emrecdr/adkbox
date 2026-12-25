@@ -430,20 +430,27 @@ def test_empty_model_setting_uses_the_default_with_retries(
     assert all(_discovered_models(_copy_real_apps(tmp_path)).values())
 
 
-@pytest.mark.parametrize("apps", ["real", "minimal"])
+@pytest.mark.parametrize(
+    ("apps", "key_name"),
+    [
+        ("real", "GOOGLE_API_KEY"),
+        ("minimal", "GOOGLE_API_KEY"),
+        ("minimal", "AZURE_OPENAI_API_KEY"),
+    ],
+)
 async def test_empty_api_key_in_the_shell_does_not_hide_the_key_in_dotenv(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apps: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apps: str, key_name: str
 ) -> None:
     """`real` covers the apps on their own, as under `adk web`; `minimal` covers the runner."""
-    (tmp_path / ".env").write_text("GOOGLE_API_KEY=key-from-dotenv\n", encoding="utf-8")
-    monkeypatch.setenv("GOOGLE_API_KEY", "")
+    (tmp_path / ".env").write_text(f"{key_name}=key-from-dotenv\n", encoding="utf-8")
+    monkeypatch.setenv(key_name, "")
     if apps == "real":
         discover_adk_apps(_copy_real_apps(tmp_path))
     else:
         (tmp_path / "src").mkdir()
         _write_minimal_app(tmp_path / "adk_apps", "healthy", _HEALTHY_AGENT_SOURCE)
         await run_script("print('ok')", repo_root=tmp_path)
-    assert os.environ["GOOGLE_API_KEY"] == "key-from-dotenv"
+    assert os.environ[key_name] == "key-from-dotenv"
 
 
 async def test_run_succeeds_and_names_skipped_app_when_another_app_is_broken(
@@ -460,6 +467,51 @@ async def test_run_succeeds_and_names_skipped_app_when_another_app_is_broken(
     assert "[App Skipped] broken" in outcome.stderr
 
 
+async def test_a_script_can_import_apps_from_the_users_own_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_root = tmp_path / "repo"
+    (repo_root / "src").mkdir(parents=True)
+    _write_minimal_app(repo_root / "adk_apps", "healthy", _HEALTHY_AGENT_SOURCE)
+    own_apps = tmp_path / "company apps"
+    _write_minimal_app(own_apps, "mine", _HEALTHY_AGENT_SOURCE.replace('"healthy"', '"mine"'))
+    monkeypatch.setenv("ADKBOX_APPS_DIR", f" {own_apps} ")
+
+    outcome = await run_script("from adk import healthy, mine\nprint('both')", repo_root=repo_root)
+
+    assert (outcome.exit_code, outcome.stdout) == (ExitStatus.OK, "both\n"), outcome.stderr
+
+
+@pytest.mark.parametrize("own_app_works", [True, False])
+def test_an_own_app_replaces_the_app_with_the_same_name(
+    tmp_path: Path, own_app_works: bool
+) -> None:
+    """A broken own app must not give its name back: the code could then go to another company."""
+    own_source = _HEALTHY_AGENT_SOURCE.replace("healthy_agent", "own_agent")
+    _write_minimal_app(tmp_path / "adk_apps", "healthy", _HEALTHY_AGENT_SOURCE)
+    _write_minimal_app(
+        tmp_path / "own", "healthy", own_source if own_app_works else "raise RuntimeError('broken')"
+    )
+
+    discovery = discover_adk_apps(tmp_path / "adk_apps", tmp_path / "own")
+
+    agents = [app.root_agent.name for app in discovery.apps.values() if app.root_agent]
+    assert agents == (["own_agent"] if own_app_works else [])
+    assert list(discovery.failures) == ([] if own_app_works else ["healthy"])
+
+
+@pytest.mark.parametrize("value", ["relative/apps", "{root}/missing", "{root}/file.txt"])
+async def test_a_wrong_folder_for_own_apps_is_a_configuration_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "file.txt").write_text("", encoding="utf-8")
+    monkeypatch.setenv("ADKBOX_APPS_DIR", value.format(root=tmp_path))
+    outcome = await run_script("print('nope')", repo_root=tmp_path)
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "[Configuration Error] ADKBOX_APPS_DIR" in outcome.stderr
+
+
 _DUPLICATE_PLUGIN_AGENT_SOURCE = """from google.adk.agents import Agent
 from google.adk.apps import App
 from google.adk.plugins.base_plugin import BasePlugin
@@ -473,13 +525,14 @@ app = App(
 """
 
 
+@pytest.mark.parametrize("key_name", ["GOOGLE_API_KEY", "AZURE_OPENAI_API_KEY"])
 async def test_an_app_whose_runner_cannot_start_is_skipped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key_name: str
 ) -> None:
     (tmp_path / "src").mkdir()
     _write_minimal_app(tmp_path / "adk_apps", "healthy", _HEALTHY_AGENT_SOURCE)
     _write_minimal_app(tmp_path / "adk_apps", "duplicate", _DUPLICATE_PLUGIN_AGENT_SOURCE)
-    monkeypatch.setenv("GOOGLE_API_KEY", "TOP_SECRET_VALUE")
+    monkeypatch.setenv(key_name, "TOP_SECRET_VALUE")
 
     outcome = await run_script("from adk import healthy\nprint('works')", repo_root=tmp_path)
     assert (outcome.exit_code, outcome.stdout) == (ExitStatus.OK, "works\n"), outcome.stderr

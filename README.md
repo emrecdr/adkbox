@@ -14,7 +14,7 @@ Confirmed findings: 1. Files reviewed: 1.
 
 - **Another model looks at your code.** Gemini can see a bug that the agent that wrote the code does not see.
 - **Works in all your projects.** [Install one skill](#review-your-own-projects), then say *"use adkbox to review my changes"*.
-- **Add your own apps.** Each folder in `adk_apps/` is a normal Google ADK app. It also runs alone with `adk web` and `adk run`.
+- **Add your own apps.** Each folder in `adk_apps/` is a normal Google ADK app. It also runs alone with `adk web` and `adk run`. Company apps can [stay outside this repository](#keep-your-own-apps-outside-this-repository), and can use Azure OpenAI.
 - **Nothing runs in the background.** There are no MCP servers, no A2A servers and no containers. Scripts run in a type-checked Rust sandbox (`pydantic-monty`) that never sees your API key.
 
 ---
@@ -92,7 +92,7 @@ GOOGLE_API_KEY=your_real_scoped_gemini_api_key
 ADK_MODEL=gemini-3.8-flash
 ```
 
-`.env.example` also lists the optional settings: parallel calls, seconds per call, seconds per script, and [folders of your own projects](#review-your-own-projects). To give one app its own model, set `ADK_MODEL` in `adk_apps/<app>/.env`; it wins over the shared value. Keep `ADK_MODEL` in the shared `.env` too. Without it, `adk web` can give one app's model to other apps, because ADK loads each app's `.env` into the shared environment.
+`.env.example` also lists the optional settings: parallel calls, seconds per call, seconds per script, [folders of your own projects](#review-your-own-projects), and [a folder with your own apps](#keep-your-own-apps-outside-this-repository). To give one app its own model, set `ADK_MODEL` in `adk_apps/<app>/.env`; it wins over the shared value. Keep `ADK_MODEL` in the shared `.env` too. Without it, `adk web` can give one app's model to other apps, because ADK loads each app's `.env` into the shared environment.
 
 ### 3. Try Mode A: Standalone Google ADK Web UI & CLI
 
@@ -362,7 +362,7 @@ The codebase applies a **lean, flat blend of Hexagonal (Ports & Adapters), Clean
 ├── evals/                          # Counts how many known bugs the reviewer finds (uses the real model)
 ├── tests/
 │   ├── test_sandbox_bridge.py      # Offline AST boundary, DDD invariant, FakeAgentGateway & live tests
-│   ├── conftest.py                 # Keeps your own ADKBOX_EXTRA_MOUNTS out of all tests
+│   ├── conftest.py                 # Keeps your own folders out of all tests
 │   ├── test_review_script.py       # Runs recipes/review.py and the personal skill, offline
 │   └── test_review_quality.py      # Checks the counting in evals/, offline
 └── docs/
@@ -384,6 +384,46 @@ All inward dependency rules (`adapters -> application/service -> ports -> domain
    * Use relative imports (`from . import tools`) inside `adk_apps/<new_app>/`.
 2. Add one line documenting `await <new_app>.ask(...)` to [`AGENTS.md`](./AGENTS.md). `agent_bridge` auto-discovers the new app and generates its `.pyi` type stub automatically!
 3. Run `uv run ruff check . && uv run ruff format --check . && uv run pyrefly check && uv run pytest -W error`.
+
+### Keep Your Own Apps Outside This Repository
+
+This repository is public. Keep a private app in a folder of your own, for example in a repository in Azure DevOps. Name that folder in `.env`, without quotes. It must hold one folder per app, as `adk_apps/` does:
+
+```env
+ADKBOX_APPS_DIR=C:\work\company-agents\apps
+```
+
+- An own app with the name of an app in `adk_apps/` replaces it. An own app named `reviewer` therefore gets the code that `recipes/review.py` reviews. If it is broken, the runner prints `[App Skipped]` and does not use the other one.
+- The code of an app runs on your computer with your rights. Name only a folder that you trust.
+- An app can use only the packages that are installed in `.venv` of this repository.
+
+**Azure OpenAI.** Google ADK has a model class for it. Install the package with `uv sync --extra openai`. Use this option each time, because a plain `uv sync` removes the package again. Add the address and the key to `.env`:
+
+```env
+AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com
+AZURE_OPENAI_API_KEY=your_key
+```
+
+Then create `C:\work\company-agents\apps\my_app\__init__.py` as an empty file, and `agent.py` beside it:
+
+```python
+import os
+
+from google.adk.agents import Agent
+from google.adk.integrations.openai import AzureOpenAIResponsesLlm
+
+root_agent = Agent(
+    name="my_agent",
+    model=AzureOpenAIResponsesLlm(
+        model="your-deployment-name",
+        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+        store=False,  # Without this, Azure keeps the messages for later requests.
+    ),
+    instruction="Answer questions about our delivery process.",
+)
+```
+
+Ask Copilot: *"Use adkbox and ask `my_app` …"*. The code then goes to your Azure resource, not to Google.
 
 ### Review Your Own Projects
 

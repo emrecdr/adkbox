@@ -88,29 +88,35 @@ def _first_line(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {lines[0]}" if lines else type(exc).__name__
 
 
-def discover_adk_apps(apps_dir: Path) -> DiscoveredApps:
-    """Discover standalone Google ADK Apps under `apps_dir`; one broken app never hides others."""
-    apps: dict[AppName, App] = {}
-    failures: dict[str, str] = {}
-    if not apps_dir.is_dir():
-        return DiscoveredApps(apps=apps, failures=failures)
-
-    namespace = _resolve_apps_namespace(apps_dir)
-    for module_info in sorted(pkgutil.iter_modules([str(apps_dir)]), key=lambda m: m.name):
-        if not module_info.ispkg:
-            continue
+def _app_names(apps_dir: Path) -> list[AppName]:
+    names: list[AppName] = []
+    for module_info in pkgutil.iter_modules([str(apps_dir)]):
         try:
             app_name = AppName(module_info.name)
         except ValueError:
             continue
-        if not (apps_dir / app_name.value / "agent.py").is_file():
-            continue
+        if module_info.ispkg and (apps_dir / app_name.value / "agent.py").is_file():
+            names.append(app_name)
+    return names
 
+
+def discover_adk_apps(*apps_dirs: Path) -> DiscoveredApps:
+    """Discover standalone Google ADK Apps in all folders; one broken app never hides others.
+
+    When folders share an app name, only the app in the last folder loads. If that one is broken,
+    the other does not take over: code meant for one model provider could then go to another.
+    """
+    folders: dict[AppName, Path] = {}
+    for apps_dir in apps_dirs:
+        folders |= dict.fromkeys(_app_names(apps_dir), apps_dir)
+
+    apps: dict[AppName, App] = {}
+    failures: dict[str, str] = {}
+    for app_name, apps_dir in sorted(folders.items()):
         try:
-            apps[app_name] = _load_app(namespace, apps_dir, app_name)
+            apps[app_name] = _load_app(_resolve_apps_namespace(apps_dir), apps_dir, app_name)
         except (Exception, SystemExit) as exc:
             failures[app_name.value] = _first_line(exc)
-
     return DiscoveredApps(apps=apps, failures=failures)
 
 

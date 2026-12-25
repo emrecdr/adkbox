@@ -17,7 +17,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Python 3.13 runs locally (`.python-version`). Code must stay compatible with Python 3.12.
 
 ```bash
-uv sync                                    # install dependencies into .venv
+uv sync                                    # install dependencies into .venv (--extra openai: Azure and OpenAI models)
 uv run ruff check .                        # lint
 uv run ruff format --check .               # format check (uv run ruff format . to fix)
 uv run pyrefly check                       # type check for this system
@@ -69,7 +69,8 @@ Three folders support them:
 3. An injected `gateway` (tests) is used as-is, and `.env` is never read. Otherwise the root
    loads `.env`, parses `HostCallPolicy` from `ADK_MAX_CONCURRENCY` / `ADK_CALL_TIMEOUT_SECS`
    and the script wall-clock limit from `ADK_SCRIPT_TIMEOUT_SECS`, adds the mounts from
-   `ADKBOX_EXTRA_MOUNTS`, and calls `application.validate_sandbox_request()` before any app loads.
+   `ADKBOX_EXTRA_MOUNTS`, checks the folder in `ADKBOX_APPS_DIR`, and calls
+   `application.validate_sandbox_request()` before any app loads.
    Then it calls `adk_adapter.discover_adk_apps()` and opens `AdkRunnerGateway` (one `InMemoryRunner` per app).
    `RunSandboxScriptUseCase.execute()` validates every request again, also with an injected gateway.
 4. `monty_adapter.MontySandboxAdapter` turns the gateway into a virtual `adk` module: one
@@ -90,7 +91,9 @@ Three folders support them:
 
 ### App discovery (`discover_adk_apps`)
 
-- Scans the packages in `adk_apps/`. Skips folders that are not a valid `AppName` or that have
+- Scans the packages in `adk_apps/`, and in the user's own folder `ADKBOX_APPS_DIR`. When both have an app
+  with the same name, only the user's own app loads. If it is broken, the other one does not take over:
+  code meant for one model provider could then go to another. Skips folders that are not a valid `AppName` or that have
   no `agent.py`.
 - Returns `DiscoveredApps`: `.apps` (name to `App`) and `.failures` (name to error line). An app
   whose `agent.py` raises, exits, or defines no valid `app` / `root_agent`, or whose `App.name`
@@ -118,7 +121,7 @@ Three folders support them:
 - When the script ends, calls that are still open are cancelled before the apps close, and new calls
   are refused. Monty does not cancel open calls and can still deliver a new one, and each model call
   would cost money.
-- Error messages are scrubbed of the `GOOGLE_API_KEY` / `GEMINI_API_KEY` values.
+- Error messages are scrubbed of the value of each environment variable whose name ends in `_API_KEY`.
 - `ask()` returns the last final, non-thought text of the turn. It raises when the model stopped
   early (for example `MAX_TOKENS`) or returned no text. The error holds the start of a reply that
   was cut off.
@@ -130,7 +133,7 @@ Three folders support them:
   `adk web` / `adk api_server`, ADK loads each app's `.env` into the shared environment. An app's
   model then reaches other apps when the shared `.env` has no `ADK_MODEL`.
 - An empty `GOOGLE_API_KEY` / `GEMINI_API_KEY` in the shell counts as not set, in the runner and in
-  each app. Otherwise `load_dotenv` would keep the empty value and ignore the key in `.env`.
+  each app. The runner does this for each name that ends in `_API_KEY`. Otherwise `load_dotenv` would keep the empty value and ignore the key in `.env`.
 - Each app's `resolve_model()` wraps Gemini model names in `Gemini(retry_options=...)` for
   bounded HTTP retries. Without it, google-genai makes one attempt and a `429` fails the call. The
   waits add up to about half a minute, which is enough for a short overload of Gemini. A free key
@@ -159,7 +162,7 @@ counting in `evals/`. The records checker has its own self-test:
   `-W error` fails.
 - Use `monkeypatch` only for environment variables: the settings and API keys `run_adk_sandbox.py` reads, and
   `ADK_MODEL` / app `.env` handling in `adk_apps/`. Give each test a `tmp_path` root with no real `.env`, so `load_dotenv()` does not leak values into later tests.
-- The `no_extra_mounts` fixture in `tests/conftest.py` empties `ADKBOX_EXTRA_MOUNTS` for every test, so your own folders do not reach the tests.
+- The `no_own_folders` fixture in `tests/conftest.py` empties `ADKBOX_EXTRA_MOUNTS` and `ADKBOX_APPS_DIR` for every test, so your own folders do not reach the tests.
 - Mark network tests `@pytest.mark.live`, call `_require_live_api_key()`, and run the script with
   `_run_live_script()`. It uses a separate process, because ADK leaves its Gemini connection open and
   `-W error` would fail on that. The default run must stay offline: `addopts` in `pyproject.toml`

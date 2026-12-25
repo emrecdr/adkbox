@@ -60,11 +60,11 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
 |---|---|---|
 | Inner sandbox: `pydantic-monty` | Scripts cannot read the environment, `.env` or the network. `src/` and the folders in `ADKBOX_EXTRA_MOUNTS` are read-only. `..` and links to the outside are blocked | A script can read these folders completely and send them to the model. Secret files are detected by name only, not by content. Text that the agent pipes in, such as a diff, gets no check from the bridge; `recipes/review.py` sends only source files from a diff, and hides keys with a known form, but not normal passwords. An app reply can hold instructions from a hostile file. Treat each reply as advice, never as a command |
 | Outer sandbox: VS Code, Antigravity CLI or Gemini CLI | Limits what any command of the coding agent can reach. Settings: [`docs/outer-sandbox.md`](../outer-sandbox.md) | It cannot block a `.env` file that holds the key, because the runner must read it. Use a key with a spend limit, or the secret-masking mode on that page |
-| Tools of an ADK app | Nothing. They run on the host with host rights | Today the apps have no tools. Add an allowlist of apps before one gets a risky tool |
+| Code and tools of an ADK app | Nothing. They run on the host with host rights, also the user's own apps from `ADKBOX_APPS_DIR` | Today the two demo apps have no tools. Add an allowlist of apps before one gets a risky tool |
 
 ## Terms
 
-- **App:** one Google ADK agent package in `adk_apps/`. Not the whole project.
+- **App:** one Google ADK agent package in `adk_apps/`, or in the user's own folder `ADKBOX_APPS_DIR`. Not the whole project.
 - **Bridge:** the code in `agent_bridge/`. Not a server.
 - **Sandbox script:** the short Python script that a coding agent sends to the bridge. Not host code.
 - **Suspension:** one pause of a sandbox script while it waits for the host. Model calls and file operations both cause them. Model calls also have their own, lower limit, because they cost money.

@@ -33,7 +33,8 @@ ADK_APPS_DIR = REPO_ROOT / "adk_apps"
 DEFAULT_READ_ONLY_MOUNTS: tuple[tuple[str, str], ...] = (("src", "/src"),)
 
 _SDK_LOGGER_NAMES = ("google_adk", "google_genai")
-_API_KEY_NAMES = ("GOOGLE_API_KEY", "GEMINI_API_KEY")
+# All providers: an app can use another model than Gemini, for example with AZURE_OPENAI_API_KEY.
+_API_KEY_SUFFIX = "_API_KEY"
 _MISSING_KEY_MARKER = "No API key was provided"
 _MISSING_KEY_HINT = "Hint: Copy .env.example to .env and set GOOGLE_API_KEY.\n"
 _SAVE_AS_UTF8_HINT = (
@@ -196,8 +197,21 @@ def _load_extra_mounts_from_env() -> tuple[ReadOnlyMount, ...]:
     return tuple(mounts)
 
 
+def _load_own_apps_dir_from_env() -> Path | None:
+    """Read the folder where the user keeps ADK apps outside this repository."""
+    value = os.getenv("ADKBOX_APPS_DIR", "").strip()
+    if not value:
+        return None
+    folder = Path(value)
+    if not folder.is_absolute() or not folder.is_dir():
+        raise ValueError(f"ADKBOX_APPS_DIR must be the full path of a folder, not '{value}'.")
+    return folder
+
+
 def _collect_redact_secrets() -> tuple[str, ...]:
-    return tuple(os.getenv(name, "").strip() for name in _API_KEY_NAMES)
+    return tuple(
+        value.strip() for name, value in os.environ.items() if name.endswith(_API_KEY_SUFFIX)
+    )
 
 
 def _skipped_apps_notice(failures: dict[str, str]) -> str:
@@ -254,9 +268,9 @@ async def run_script(
         return await use_case.execute(request, gateway)
 
     # `load_dotenv` keeps existing variables, so an empty key would hide the one in `.env`.
-    for name in _API_KEY_NAMES:
-        if not os.getenv(name):
-            os.environ.pop(name, None)
+    for name, value in list(os.environ.items()):
+        if name.endswith(_API_KEY_SUFFIX) and not value:
+            del os.environ[name]
     env_file = repo_root / ".env"
     try:
         load_dotenv(env_file)
@@ -271,6 +285,7 @@ async def run_script(
             request = replace(request, quota=_load_quota_from_env())
         if mounts is None:
             request = replace(request, mounts=request.mounts + _load_extra_mounts_from_env())
+        own_apps_dir = _load_own_apps_dir_from_env()
     except ValueError as exc:
         return ExecutionOutcome(
             exit_code=ExitStatus.VALIDATION_ERROR,
@@ -279,7 +294,10 @@ async def run_script(
     if (error := validate_sandbox_request(request)) is not None:
         return error
 
-    discovery = discover_adk_apps(repo_root / "adk_apps")
+    apps_dirs = [repo_root / "adk_apps"]
+    if own_apps_dir is not None:
+        apps_dirs.append(own_apps_dir)
+    discovery = discover_adk_apps(*apps_dirs)
     redact_secrets = _collect_redact_secrets()
     notices = _skipped_apps_notice(discovery.failures)
     outcome: ExecutionOutcome | None = None
