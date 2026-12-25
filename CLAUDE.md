@@ -26,6 +26,7 @@ uv run pytest -W error                     # all offline tests; live tests need 
 uv run pytest -W error "tests/test_sandbox_bridge.py::test_syntax_error_returns_validation_error"
 uv run pytest -m live                      # live Gemini tests (needs GOOGLE_API_KEY in .env, uses its quota)
 uv run python -m evals.review_quality      # count the known bugs that the reviewer finds (one real model call)
+uv run python -m agent_bridge.run_adk_sandbox --check   # list all apps and their problems, no model call
 uv run adk web adk_apps                    # standalone ADK web UI for all apps
 uv run adk run adk_apps/reviewer           # standalone terminal chat with one app
 ```
@@ -93,11 +94,13 @@ Three folders support them:
 
 - Scans the packages in `adk_apps/`, and in the user's own folder `ADKBOX_APPS_DIR`. When both have an app
   with the same name, only the user's own app loads. If it is broken, the other one does not take over:
-  code meant for one model provider could then go to another. Skips folders that are not a valid `AppName` or that have
-  no `agent.py`.
+  code meant for one model provider could then go to another. A folder counts as an app when
+  it has `agent.py` or `root_agent.yaml`, as in ADK; other folders are ignored.
 - Returns `DiscoveredApps`: `.apps` (name to `App`) and `.failures` (name to error line). An app
   whose `agent.py` raises, exits, or defines no valid `app` / `root_agent`, or whose `App.name`
-  differs from the folder name, goes to `.failures`; the other apps still load.
+  differs from the folder name, goes to `.failures`; the other apps still load. So does a folder with a
+  name that is not a valid `AppName`, or without `agent.py`.
+- `check_apps()` (`--check`) starts and stops each app and looks up its models, without a model call.
 - Uses the module-level `app` when it is an `App`. Otherwise wraps `root_agent`.
 - A non-default apps directory is imported under a synthetic namespace without changing
   `sys.path`. This is why code inside an app must use relative imports.
@@ -181,7 +184,8 @@ counting in `evals/`. The records checker has its own self-test:
   do not support `handoffs` or `argument-hint` in agent files.
 - `ruff format --check` also checks Python code blocks inside Markdown files, except in
   `docs/project-records/`, which Ruff skips.
-- To add or rename an app, add its `ask` signature to `AGENTS.md`. Check standalone discovery with
+- `docs/build-an-app.md` is the only full guide for apps. Other files link to it. A test loads its template.
+- To add or rename an app in `adk_apps/`, add its `ask` signature to `AGENTS.md`. Check standalone discovery with
   `.venv/bin/python -c 'from google.adk.cli.utils.agent_loader import AgentLoader; print(AgentLoader("adk_apps").list_agents())'`.
 - To read another project, the user sets `ADKBOX_EXTRA_MOUNTS` in `.env`. To add a mount for everybody,
   append a disjoint `(host_dir, "/virtual_path")` pair to `DEFAULT_READ_ONLY_MOUNTS`. For both,

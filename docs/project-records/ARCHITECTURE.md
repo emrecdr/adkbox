@@ -49,6 +49,7 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
 - `src/`: a small billing example that the apps review. `src/service.py` holds a bug on purpose.
 - `recipes/`: ready-made sandbox scripts. `review.py` reviews files, folders or a diff, and checks each quoted line.
 - `evals/`: samples with known bugs, to measure `reviewer` with the real model.
+- `docs/build-an-app.md`: the guide for apps, for people and coding agents. `--check` of the runner tests an app without a model call.
 - `docs/personal-skill/`: the skill that a user installs to review changes in all projects.
 - `tests/`: offline tests for the bridge, the review script and the counting in `evals/`. They also check the import rules.
 

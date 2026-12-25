@@ -9,6 +9,8 @@ Use this skill when adding standalone Google ADK apps or evolving `agent_bridge/
 
 ## Workflow A — Scaffold a New Standalone ADK App
 
+Read [docs/build-an-app.md](../../../docs/build-an-app.md) first. It holds the rules for every app, and the short template for an app in the user's own folder. The steps below are only for an app in `adk_apps/` of this repository.
+
 1. **Validate `<app_name>`:** Must match `^[a-zA-Z][a-zA-Z0-9_]*$`, must not be a Python keyword, and must not be `user`.
 2. **Create `adk_apps/<app_name>/__init__.py`:**
 
@@ -93,6 +95,7 @@ Use this skill when adding standalone Google ADK apps or evolving `agent_bridge/
 4. **Update [AGENTS.md](../../../AGENTS.md):** Add `await <app_name>.ask(prompt: str, session_id: str | None = None) -> str` to the virtual module list (`GEMINI.md` inherits it automatically via `@./AGENTS.md`).
 5. **Verify dual discovery:**
    - Standalone ADK: `.venv/bin/python -c 'from google.adk.cli.utils.agent_loader import AgentLoader; print(AgentLoader("adk_apps").list_agents())'`
+   - All apps and their problems, without a model call: `.venv/bin/python -m agent_bridge.run_adk_sandbox --check`
    - Sandbox bridge: `agent_bridge.adk_adapter.discover_adk_apps` automatically exposes `from adk import <app_name>` with generated `.pyi` stubs.
 6. **Add offline test coverage:** Use `DeterministicFakeLlm(BaseLlm)` in [tests/test_sandbox_bridge.py](../../../tests/test_sandbox_bridge.py) (overriding `@property def capabilities(self) -> LlmCapabilities`).
 

@@ -36,3 +36,7 @@ All were considered only. Azure OpenAI was tried with a local test server, not w
 ## Consequences
 
 Company apps can stay in a private repository, and their code can go to Azure instead of Google. The worst consequence: the code of an own app runs with the rights of the user, outside the sandbox. An agent that can edit files could change `.env`: `AGENTS.md` forbids it, but no check enforces it. All apps share the packages of one environment. A key in a variable with another name, such as `AZURE_CLIENT_SECRET`, is not hidden.
+
+## Updates
+
+- 2026-12-25: a folder without an app now stops the run. Before, a folder one level too high gave no message, and the demo app got the code. An app without `__init__.py` now loads, as in ADK.

@@ -12,7 +12,13 @@ from typing import TextIO
 
 from dotenv import load_dotenv
 
-from agent_bridge.adk_adapter import AdkRunnerGateway, ModelUsage, discover_adk_apps
+from agent_bridge.adk_adapter import (
+    AdkRunnerGateway,
+    ModelUsage,
+    check_discovered_apps,
+    discover_adk_apps,
+    list_app_folders,
+)
 from agent_bridge.application import RunSandboxScriptUseCase, validate_sandbox_request
 from agent_bridge.domain import (
     AppName,
@@ -35,6 +41,8 @@ DEFAULT_READ_ONLY_MOUNTS: tuple[tuple[str, str], ...] = (("src", "/src"),)
 _SDK_LOGGER_NAMES = ("google_adk", "google_genai")
 # All providers: an app can use another model than Gemini, for example with AZURE_OPENAI_API_KEY.
 _API_KEY_SUFFIX = "_API_KEY"
+# One app in a report. A long error says the important part first.
+_MAX_APP_LINE_CHARS = 300
 _MISSING_KEY_MARKER = "No API key was provided"
 _MISSING_KEY_HINT = "Hint: Copy .env.example to .env and set GOOGLE_API_KEY.\n"
 _SAVE_AS_UTF8_HINT = (
@@ -44,6 +52,9 @@ _USAGE = r"""Pipe a Python script into the runner, or pass the path of one UTF-8
 Text after the path goes to the script. A `-` also gives it the piped text:
   .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py /src
   git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -
+
+List all apps, and check them without a model call:
+  .venv/bin/python -m agent_bridge.run_adk_sandbox --check
 
 Pipe a script:
 
@@ -197,15 +208,49 @@ def _load_extra_mounts_from_env() -> tuple[ReadOnlyMount, ...]:
     return tuple(mounts)
 
 
-def _load_own_apps_dir_from_env() -> Path | None:
-    """Read the folder where the user keeps ADK apps outside this repository."""
+def _load_apps_dirs_from_env(repo_root: Path) -> list[Path]:
+    """Return `adk_apps/`, and the folder of the user's own apps when the user names one.
+
+    A folder without an app is an error. Otherwise a demo app could get the code that the user
+    meant for an own app with the same name.
+    """
+    apps_dirs = [repo_root / "adk_apps"]
     value = os.getenv("ADKBOX_APPS_DIR", "").strip()
     if not value:
-        return None
+        return apps_dirs
     folder = Path(value)
     if not folder.is_absolute() or not folder.is_dir():
         raise ValueError(f"ADKBOX_APPS_DIR must be the full path of a folder, not '{value}'.")
-    return folder
+    try:
+        app_folders = list_app_folders(folder)
+    except OSError as exc:
+        raise ValueError(f"ADKBOX_APPS_DIR: cannot read {folder}: {exc.strerror}.") from None
+    if not app_folders:
+        is_app = (folder / "agent.py").is_file()
+        raise ValueError(
+            f"ADKBOX_APPS_DIR holds no app: {folder}. "
+            + ("It is an app itself: name its parent folder. " if is_app else "")
+            + "It must hold one folder per app, each with an agent.py. See docs/build-an-app.md."
+        )
+    return [*apps_dirs, folder]
+
+
+def _load_env_file(repo_root: Path) -> None:
+    # `load_dotenv` keeps existing variables, so an empty key would hide the one in `.env`.
+    for name, value in list(os.environ.items()):
+        if name.endswith(_API_KEY_SUFFIX) and not value:
+            del os.environ[name]
+    env_file = repo_root / ".env"
+    try:
+        load_dotenv(env_file)
+    except UnicodeDecodeError:
+        raise ValueError(f"{env_file} is not UTF-8 text.\n{_SAVE_AS_UTF8_HINT.rstrip()}") from None
+
+
+def _configuration_error(exc: ValueError) -> ExecutionOutcome:
+    return ExecutionOutcome(
+        exit_code=ExitStatus.VALIDATION_ERROR, stderr=f"[Configuration Error] {exc}\n"
+    )
 
 
 def _collect_redact_secrets() -> tuple[str, ...]:
@@ -214,9 +259,12 @@ def _collect_redact_secrets() -> tuple[str, ...]:
     )
 
 
-def _skipped_apps_notice(failures: dict[str, str]) -> str:
-    """One stderr line per ADK app that failed to load and is missing from `adk`."""
-    return "".join(f"[App Skipped] {name}: {reason}\n" for name, reason in sorted(failures.items()))
+def _app_lines(header: str, texts: Mapping[str, str], secrets: tuple[str, ...]) -> str:
+    """One line per app. Keys are hidden before the cut, or a part of a key could stay visible."""
+    return "".join(
+        f"[{header}] {name}: {redact(text, secrets)[:_MAX_APP_LINE_CHARS]}\n"
+        for name, text in sorted(texts.items())
+    )
 
 
 def _usage_notice(usage: Mapping[AppName, ModelUsage]) -> str:
@@ -267,44 +315,27 @@ async def run_script(
     if gateway is not None:
         return await use_case.execute(request, gateway)
 
-    # `load_dotenv` keeps existing variables, so an empty key would hide the one in `.env`.
-    for name, value in list(os.environ.items()):
-        if name.endswith(_API_KEY_SUFFIX) and not value:
-            del os.environ[name]
-    env_file = repo_root / ".env"
     try:
-        load_dotenv(env_file)
-    except UnicodeDecodeError:
-        return ExecutionOutcome(
-            exit_code=ExitStatus.VALIDATION_ERROR,
-            stderr=f"[Configuration Error] {env_file} is not UTF-8 text.\n{_SAVE_AS_UTF8_HINT}",
-        )
-    try:
+        _load_env_file(repo_root)
         policy = _load_host_policy_from_env()
         if quota is None:
             request = replace(request, quota=_load_quota_from_env())
         if mounts is None:
             request = replace(request, mounts=request.mounts + _load_extra_mounts_from_env())
-        own_apps_dir = _load_own_apps_dir_from_env()
+        apps_dirs = _load_apps_dirs_from_env(repo_root)
     except ValueError as exc:
-        return ExecutionOutcome(
-            exit_code=ExitStatus.VALIDATION_ERROR,
-            stderr=f"[Configuration Error] {exc}\n",
-        )
+        return _configuration_error(exc)
     if (error := validate_sandbox_request(request)) is not None:
         return error
 
-    apps_dirs = [repo_root / "adk_apps"]
-    if own_apps_dir is not None:
-        apps_dirs.append(own_apps_dir)
     discovery = discover_adk_apps(*apps_dirs)
     redact_secrets = _collect_redact_secrets()
-    notices = _skipped_apps_notice(discovery.failures)
+    notices = _app_lines("App Skipped", discovery.failures, redact_secrets)
     outcome: ExecutionOutcome | None = None
     adk_gateway = AdkRunnerGateway(discovery.apps, policy=policy, redact_secrets=redact_secrets)
     try:
         async with adk_gateway:
-            notices += _skipped_apps_notice(adk_gateway.failures)
+            notices += _app_lines("App Skipped", adk_gateway.failures, redact_secrets)
             outcome = await use_case.execute(request, adk_gateway)
     except Exception as exc:
         if outcome is None:
@@ -318,9 +349,29 @@ async def run_script(
     return replace(outcome, stderr=f"{outcome.stderr}{_usage_notice(adk_gateway.usage)}")
 
 
+async def check_apps(*, repo_root: Path = REPO_ROOT) -> ExecutionOutcome:
+    """Report every app without a model call, so the check costs nothing."""
+    try:
+        _load_env_file(repo_root)
+        apps_dirs = _load_apps_dirs_from_env(repo_root)
+    except ValueError as exc:
+        return _configuration_error(exc)
+    report = await check_discovered_apps(discover_adk_apps(*apps_dirs))
+    secrets = _collect_redact_secrets()
+    return ExecutionOutcome(
+        exit_code=ExitStatus.RUNTIME_ERROR if report.problems else ExitStatus.OK,
+        stdout="".join(f"[Apps Folder] {folder}\n" for folder in apps_dirs)
+        + _app_lines("App OK", report.healthy, secrets)
+        + _app_lines("App Problem", report.problems, secrets),
+    )
+
+
 async def run_sandboxed(script: ScriptInput) -> int:
     """CLI entrypoint helper running a sandbox script and writing streams to host stdio."""
-    outcome = await run_script(script.code, args=script.args, piped_text=script.piped_text)
+    return _write(await run_script(script.code, args=script.args, piped_text=script.piped_text))
+
+
+def _write(outcome: ExecutionOutcome) -> int:
     if outcome.stderr:
         sys.stderr.write(outcome.stderr)
     if outcome.stdout:
@@ -331,6 +382,8 @@ async def run_sandboxed(script: ScriptInput) -> int:
 def main() -> None:
     configure_utf8_stdio()
     configure_sdk_logging(debug=os.getenv("ADKBOX_DEBUG") == "1")
+    if sys.argv[1:] == ["--check"]:
+        raise SystemExit(_write(asyncio.run(check_apps())))
     try:
         script = read_script(sys.argv[1:], sys.stdin)
     except ScriptInputError as exc:

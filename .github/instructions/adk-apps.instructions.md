@@ -6,6 +6,8 @@ applyTo: "adk_apps/**"
 
 # Standalone Google ADK Apps Rules (`adk_apps/`)
 
+[docs/build-an-app.md](../../docs/build-an-app.md) is the full guide for every app. The rules below are for the apps in this repository.
+
 - **Zero bridge/sandbox coupling:** Never import `agent_bridge`, `src`, or `pydantic_monty` inside `adk_apps/`. This invariant is enforced by `test_adk_apps_bounded_context_has_zero_bridge_src_or_monty_imports` in [tests/test_sandbox_bridge.py](../../tests/test_sandbox_bridge.py).
 - **Package & naming conventions:**
   - Folder name `<app_name>` must be a valid non-keyword Python identifier matching `^[a-zA-Z][a-zA-Z0-9_]*$` (underscores only, no hyphens, not `user`).

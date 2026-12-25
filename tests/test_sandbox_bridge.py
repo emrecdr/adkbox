@@ -42,6 +42,7 @@ from agent_bridge.run_adk_sandbox import (
     REPO_ROOT,
     ScriptInput,
     ScriptInputError,
+    check_apps,
     configure_sdk_logging,
     read_script,
     run_script,
@@ -500,16 +501,126 @@ def test_an_own_app_replaces_the_app_with_the_same_name(
     assert list(discovery.failures) == ([] if own_app_works else ["healthy"])
 
 
-@pytest.mark.parametrize("value", ["relative/apps", "{root}/missing", "{root}/file.txt"])
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("relative/apps", "full path"),
+        ("{root}/missing", "full path"),
+        ("{root}/file.txt", "full path"),
+        ("{root}/company", "holds no app"),
+        ("{root}/company/apps/healthy", "name its parent folder"),
+    ],
+)
 async def test_a_wrong_folder_for_own_apps_is_a_configuration_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, reason: str
 ) -> None:
+    """The run must stop: otherwise a demo app could get the code meant for an own app."""
     (tmp_path / "src").mkdir()
     (tmp_path / "file.txt").write_text("", encoding="utf-8")
+    _write_minimal_app(tmp_path / "company" / "apps", "healthy", _HEALTHY_AGENT_SOURCE)
     monkeypatch.setenv("ADKBOX_APPS_DIR", value.format(root=tmp_path))
-    outcome = await run_script("print('nope')", repo_root=tmp_path)
-    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
-    assert "[Configuration Error] ADKBOX_APPS_DIR" in outcome.stderr
+    for outcome in (
+        await run_script("print('nope')", repo_root=tmp_path),
+        await check_apps(repo_root=tmp_path),
+    ):
+        assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+        assert "[Configuration Error] ADKBOX_APPS_DIR" in outcome.stderr
+        assert reason in outcome.stderr
+
+
+@pytest.mark.parametrize(
+    ("folder", "file_name", "reason"),
+    [("my-app", "agent.py", "my-app"), ("yaml_app", "root_agent.yaml", "agent.py")],
+)
+def test_a_folder_that_adk_accepts_but_the_runner_cannot_use_is_reported(
+    tmp_path: Path, folder: str, file_name: str, reason: str
+) -> None:
+    (tmp_path / folder).mkdir()
+    (tmp_path / folder / file_name).write_text(_HEALTHY_AGENT_SOURCE, encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    discovery = discover_adk_apps(tmp_path)
+    assert list(discovery.failures) == [folder]
+    assert reason in discovery.failures[folder]
+
+
+def test_an_app_without_an_init_file_loads_as_in_adk(tmp_path: Path) -> None:
+    _write_minimal_app(tmp_path, "healthy", "from . import helper\n" + _HEALTHY_AGENT_SOURCE)
+    (tmp_path / "healthy" / "helper.py").write_text("", encoding="utf-8")
+    (tmp_path / "healthy" / "__init__.py").unlink()
+    discovery = discover_adk_apps(tmp_path)
+    assert (list(discovery.apps), discovery.failures) == ([AppName("healthy")], {})
+
+
+async def test_check_names_the_model_of_each_app_and_every_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apps_dir = tmp_path / "adk_apps"
+    described = _HEALTHY_AGENT_SOURCE.replace("model=", 'description="Checks\\nstock.", model=')
+    _write_minimal_app(apps_dir, "healthy", described)
+    outcome = await check_apps(repo_root=tmp_path)
+    assert outcome.exit_code == ExitStatus.OK
+    assert "[App OK] healthy: Gemini gemini-3.8-flash. Checks stock.\n" in outcome.stdout
+    assert str(apps_dir) in outcome.stdout
+
+    _write_minimal_app(apps_dir, "broken", "raise RuntimeError('TOP_SECRET_VALUE')\n")
+    _write_minimal_app(apps_dir, "duplicate", _DUPLICATE_PLUGIN_AGENT_SOURCE)
+    unknown_model = _HEALTHY_AGENT_SOURCE.replace("gemini-3.8-flash", "openai/unknown")
+    _write_minimal_app(apps_dir, "unknown", unknown_model.replace('"healthy"', '"unknown"'))
+    monkeypatch.setenv("GOOGLE_API_KEY", "TOP_SECRET_VALUE")
+    outcome = await check_apps(repo_root=tmp_path)
+    assert outcome.exit_code == ExitStatus.RUNTIME_ERROR
+    assert "[App OK] healthy: " in outcome.stdout
+    for problem in ("broken: RuntimeError", "duplicate: ValueError", "unknown: ValueError"):
+        assert f"[App Problem] {problem}" in outcome.stdout
+    assert "TOP_SECRET_VALUE" not in outcome.stdout
+
+
+async def test_a_long_app_error_is_cut_only_after_the_key_is_hidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise a key at the place of the cut stays half visible."""
+    (tmp_path / "src").mkdir()
+    secret = "SECRET" * 100
+    source = f"raise RuntimeError('{'x' * 200} {secret} {'y' * 5000}')\n"
+    _write_minimal_app(tmp_path / "adk_apps", "broken", source)
+    monkeypatch.setenv("GOOGLE_API_KEY", secret)
+    run = await run_script("print('ok')", repo_root=tmp_path)
+    check = await check_apps(repo_root=tmp_path)
+    for text in (run.stderr, check.stdout):
+        assert "broken: RuntimeError: xxx" in text
+        assert "SECRET" not in text
+        assert len(text) < 1000
+
+
+async def test_the_guide_shows_an_app_and_a_report_that_are_correct(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guide = (REPO_ROOT / "docs" / "build-an-app.md").read_text(encoding="utf-8")
+    template = guide.split("```python\n", 1)[1].split("```", 1)[0]
+    _write_minimal_app(tmp_path / "own", "stock_checker", template)
+    _write_minimal_app(tmp_path / "own", "price-list", template)
+    monkeypatch.setenv("ADKBOX_APPS_DIR", str(tmp_path / "own"))
+
+    report = (await check_apps(repo_root=tmp_path)).stdout.splitlines()
+
+    assert next(line for line in report if line.startswith("[App OK]")) in guide
+    problem = next(line for line in report if line.startswith("[App Problem]"))
+    example = next(line for line in guide.splitlines() if line.startswith("[App Problem]"))
+    assert problem.startswith(example.removesuffix(" ..."))
+
+
+def test_check_option_of_the_runner_accepts_the_apps_of_this_repository() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "agent_bridge.run_adk_sandbox", "--check"],
+        cwd=REPO_ROOT,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "[App OK] architect: " in result.stdout
+    assert "[App OK] reviewer: " in result.stdout
 
 
 _DUPLICATE_PLUGIN_AGENT_SOURCE = """from google.adk.agents import Agent

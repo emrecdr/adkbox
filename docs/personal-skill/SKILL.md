@@ -1,6 +1,6 @@
 ---
 name: adkbox
-description: "Get a second opinion on code from Gemini with the local ADK Box reviewer. Use it when the user asks for adkbox, for a review by Gemini, or for a second opinion on their changes."
+description: "Get a second opinion on code from Gemini with the local ADK Box reviewer. Use it when the user asks for adkbox, for a review by Gemini, for a second opinion on their changes, or to build or check an ADK app for ADK Box."
 ---
 
 # Second opinion on code with ADK Box
@@ -31,6 +31,13 @@ cmd /c 'git diff --no-color --no-ext-diff HEAD | "<ADKBOX>\.venv\Scripts\python.
 - For all commits of a branch, replace `HEAD` with `main...HEAD`.
 - `HEAD` leaves out new files that Git does not track. List them first: `git ls-files --others --exclude-standard`. For each source file in that list, run the command again with `--no-index /dev/null NEW_FILE` in place of `HEAD`.
 - The script reviews source files only. It names what it skipped. It hides keys with a known form, but not a normal password.
+
+## Build or check an app
+
+Follow `<ADKBOX>/docs/build-an-app.md`. Do not build an app from memory. The check calls no model:
+
+- macOS and Linux: `"<ADKBOX>/.venv/bin/python" -I -m agent_bridge.run_adk_sandbox --check`
+- Windows: `& "<ADKBOX>\.venv\Scripts\python.exe" -I -m agent_bridge.run_adk_sandbox --check`
 
 ## Use the answer
 

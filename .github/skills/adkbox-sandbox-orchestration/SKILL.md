@@ -51,7 +51,7 @@ Always invoke the `.venv` Python interpreter directly (outer IDE/CLI sandboxes b
 
 ## 2. Pre-Registered Virtual API & Mounts
 
-- `from adk import reviewer, architect` (plus each other valid app in `adk_apps/`, and in the user's own folder `ADKBOX_APPS_DIR`).
+- `from adk import reviewer, architect` (plus each other valid app in `adk_apps/`, and in the user's own folder `ADKBOX_APPS_DIR`). To list all apps with their models and problems, run the runner with `--check` in place of a script. This calls no model.
 - `await <app>.ask(prompt: str, session_id: str | None = None) -> str` — type-checked with `ty` before execution.
 - Read-only `/src` mount: always use POSIX paths (`Path("/src/...")`), even on Windows.
 - Other projects: the user can add folders with `ADKBOX_EXTRA_MOUNTS` in `.env`, for example `/shop=C:\work\shop\src`. Read them as `Path("/shop/...")`. Call `is_dir()` on the folder before `glob()` or `rglob()`: for a wrong folder, they return an empty list and no error. Do not change this setting yourself: ask the user.
@@ -169,7 +169,8 @@ print(f"## Reviewer\n{review}\n\n## Architect\n{design}")
 | `1` (`[Boundary Conversion Error]` / `[Sandbox Worker Crash]`) | Rare. A value could not leave the sandbox, or the sandbox process stopped. Simplify the script and rerun it once. If it fails again, tell the user. |
 | `1` (`[Output Limit Exceeded]`) | Printed more than `64 KiB`; only the head and tail of the output are returned. Distill/summarize inside Python before calling `print(...)`. |
 | `1` (`[Script Timeout]`) | The script ran past the wall-clock limit. Make fewer sequential calls, or ask the user to raise `ADK_SCRIPT_TIMEOUT_SECS`. |
-| stderr `[App Skipped] <app>: ...` | That app failed to load or start and is missing from `adk`; the other apps work. Do not import it. Tell the user. |
+| stderr `[App Skipped] <app>: ...` | That app failed to load or start and is missing from `adk`; the other apps work. Do not import it. Tell the user. `docs/build-an-app.md` explains the fixes. |
+| `[App OK]` / `[App Problem]` | Output of `--check`. Exit `1` means that at least one app has a problem. |
 | stderr `[App Cleanup Failed] ...` | An app failed to shut down after the script ended. The output and exit code are valid. Do not rerun. Tell the user. |
 | `1` (`stopped before it finished its reply [MAX_TOKENS]` / `returned no text`) | The model's reply was cut off or empty. The error text holds the start of a reply that was cut off. Ask for a shorter answer or split the prompt. |
 | `1` (`No API key was provided`) | Ask the user to configure `.env` from `.env.example` with a scoped `GOOGLE_API_KEY`. |

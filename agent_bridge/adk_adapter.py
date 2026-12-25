@@ -5,7 +5,6 @@ import hashlib
 import importlib
 import importlib.machinery
 import importlib.util
-import pkgutil
 import sys
 import uuid
 from collections import defaultdict
@@ -14,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from google.adk.agents import BaseAgent, LlmAgent
 from google.adk.apps import App
 from google.adk.events import Event
 from google.adk.runners import InMemoryRunner
@@ -67,6 +67,8 @@ class DiscoveredApps:
 
 
 def _load_app(namespace: str, apps_dir: Path, app_name: AppName) -> App:
+    if not (apps_dir / app_name.value / "agent.py").is_file():
+        raise ValueError("The runner needs agent.py. It cannot use root_agent.yaml.")
     agent_mod = importlib.import_module(f"{namespace}.{app_name}.agent")
     candidate_app = getattr(agent_mod, "app", None)
     if isinstance(candidate_app, App):
@@ -83,21 +85,22 @@ def _load_app(namespace: str, apps_dir: Path, app_name: AppName) -> App:
     raise ValueError("agent.py defines no valid ADK `app` or `root_agent`.")
 
 
-def _first_line(exc: BaseException) -> str:
-    lines = str(exc).strip().splitlines()
-    return f"{type(exc).__name__}: {lines[0]}" if lines else type(exc).__name__
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
 
 
-def _app_names(apps_dir: Path) -> list[AppName]:
-    names: list[AppName] = []
-    for module_info in pkgutil.iter_modules([str(apps_dir)]):
-        try:
-            app_name = AppName(module_info.name)
-        except ValueError:
-            continue
-        if module_info.ispkg and (apps_dir / app_name.value / "agent.py").is_file():
-            names.append(app_name)
-    return names
+def _reason(exc: BaseException) -> str:
+    # Some errors, such as those of Pydantic, name the cause only after the first line.
+    return _one_line(f"{type(exc).__name__}: {exc}").rstrip(": ")
+
+
+def list_app_folders(apps_dir: Path) -> list[str]:
+    """Name the folders that ADK itself would accept as an app, also when the runner cannot."""
+    return [
+        folder.name
+        for folder in apps_dir.iterdir()
+        if (folder / "agent.py").is_file() or (folder / "root_agent.yaml").is_file()
+    ]
 
 
 def discover_adk_apps(*apps_dirs: Path) -> DiscoveredApps:
@@ -106,18 +109,58 @@ def discover_adk_apps(*apps_dirs: Path) -> DiscoveredApps:
     When folders share an app name, only the app in the last folder loads. If that one is broken,
     the other does not take over: code meant for one model provider could then go to another.
     """
-    folders: dict[AppName, Path] = {}
+    folders: dict[str, Path] = {}
     for apps_dir in apps_dirs:
-        folders |= dict.fromkeys(_app_names(apps_dir), apps_dir)
+        if apps_dir.is_dir():
+            folders |= dict.fromkeys(list_app_folders(apps_dir), apps_dir)
 
     apps: dict[AppName, App] = {}
     failures: dict[str, str] = {}
-    for app_name, apps_dir in sorted(folders.items()):
+    for name, apps_dir in sorted(folders.items()):
         try:
+            app_name = AppName(name)
             apps[app_name] = _load_app(_resolve_apps_namespace(apps_dir), apps_dir, app_name)
         except (Exception, SystemExit) as exc:
-            failures[app_name.value] = _first_line(exc)
+            failures[name] = _reason(exc)
     return DiscoveredApps(apps=apps, failures=failures)
+
+
+@dataclass(frozen=True, slots=True)
+class AppsReport:
+    """One line per app: what it is, or what is wrong with it."""
+
+    healthy: dict[str, str]
+    problems: dict[str, str]
+
+
+async def check_discovered_apps(discovery: DiscoveredApps) -> AppsReport:
+    """Start and stop each app without a model call."""
+    healthy: dict[str, str] = {}
+    problems = dict(discovery.failures)
+    for app_name, app in discovery.apps.items():
+        try:
+            async with InMemoryRunner(app=app):
+                description = _describe(app)
+            healthy[app_name.value] = description
+        except Exception as exc:
+            problems[app_name.value] = _reason(exc)
+    return AppsReport(healthy=healthy, problems=problems)
+
+
+def _describe(app: App) -> str:
+    """Name the models and the purpose of `app`. Raises when ADK does not know a model."""
+    root = app.root_agent
+    models: list[str] = []
+    agents = [root] if isinstance(root, BaseAgent) else []
+    while agents:
+        agent = agents.pop(0)
+        agents += agent.sub_agents
+        if isinstance(agent, LlmAgent):
+            model = agent.canonical_model
+            models.append(f"{type(model).__name__} {model.model}")
+    names = ", ".join(dict.fromkeys(models)) or type(root).__name__
+    description = _one_line(root.description if root else "")
+    return f"{names}. {description or 'No description.'}"
 
 
 @dataclass(slots=True)
@@ -174,7 +217,7 @@ class AdkRunnerGateway:
                 try:
                     runner = await self._stack.enter_async_context(InMemoryRunner(app=app))
                 except Exception as exc:
-                    self.failures[app_name.value] = _first_line(exc)
+                    self.failures[app_name.value] = _reason(exc)
                     continue
                 # `InMemoryRunner` does not take this `Runner` option as an argument.
                 runner.auto_create_session = True
