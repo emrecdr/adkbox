@@ -10,7 +10,8 @@ AI coding agents lose context tokens and time when they pass large results throu
 
 - Each app in `adk_apps/` still works when `agent_bridge/` is deleted.
 - GitHub Copilot and Gemini can call several apps in one script and get only the final result.
-- All quality gates pass on macOS and on Windows. The main use is GitHub Copilot on Windows.
+- All quality gates pass on macOS and on Windows.
+- The main use always has priority: GitHub Copilot in VS Code on Windows, with projects in Azure DevOps. `reviewer` and `architect` are only demo apps: the product is the runner.
 
 ## What we will not build
 

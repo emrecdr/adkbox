@@ -32,3 +32,7 @@ Evidence: `_docs/adkbox_audit_and_roadmap.md` in commit `5ff014f`.
 ## Consequences
 
 Better reviews than with a Lite model, at a higher price. Google calls this model "previous-generation", so check the [models page](https://aistudio.google.com/docs/models) from time to time. Do not wait for a shutdown date or for the name "Flash". Google retired `gemini-3.7-flash` without a shutdown date, by sending its requests to another model. The Gemini 4 models do not use the name "Flash".
+
+## Updates
+
+- 2026-12-25: Google now names `gemini-helium` (stable since 2026-12-18) as the replacement for this model, so the condition to reopen this decision is true. We tried `gemini-helium` with a free key, and stay with the old default for now. Two of four real reviews failed: one at the limit of 120 seconds, one after six `503` answers. On the same day, `gemini-3.6-flash` finished one of these reviews in 36 seconds, and `gemini-3.8-flash` in 98 seconds. Try again when `gemini-helium` answers without `503` errors.
