@@ -14,6 +14,7 @@ applyTo: "tests/**,docs/**,.github/**,README.md,AGENTS.md,CLAUDE.md"
 - **Doc consistency:** [docs/project-records/ARCHITECTURE.md](../../docs/project-records/ARCHITECTURE.md) is the design document; it does not copy the code. Update it when the architecture, security model, or sandbox limits change. When a user-visible error header, limit, or setting changes, update `AGENTS.md`, `README.md`, `CLAUDE.md`, and `.github/skills/adkbox-sandbox-orchestration/SKILL.md` together.
 - **Copilot files:** `.github/` skills and agents may use only the front matter fields that Copilot sessions support. Do not add prompt files, `handoffs`, or an agent `argument-hint`. Tests check this, and also that every documented PowerShell pipe sets `$OutputEncoding`.
 - **The personal skill is a tested document:** `tests/test_review_script.py` runs the install command from `README.md` and the command in [docs/personal-skill/SKILL.md](../../docs/personal-skill/SKILL.md), on each system. Keep `-I` in that command. The installed skill is a copy: after a change, tell the user to run the install command again.
+- **The guide for apps is a tested document:** a test loads the template and compares the example report in [docs/build-an-app.md](../../docs/build-an-app.md) with the real one. It is the only full guide for apps: link to it, and do not copy its rules.
 - **Markdown code blocks are formatted:** `ruff format` also checks Python blocks inside Markdown files (two blank lines around top-level functions).
 - **Mandatory quality gates:**
 

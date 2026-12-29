@@ -528,6 +528,24 @@ async def test_a_wrong_folder_for_own_apps_is_a_configuration_error(
         assert reason in outcome.stderr
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod cannot block a folder on Windows")
+async def test_a_blocked_folder_for_own_apps_is_a_configuration_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An outer sandbox can refuse to say even whether the folder exists."""
+    (tmp_path / "src").mkdir()
+    blocked = tmp_path / "blocked"
+    _write_minimal_app(blocked / "apps", "healthy", _HEALTHY_AGENT_SOURCE)
+    monkeypatch.setenv("ADKBOX_APPS_DIR", str(blocked / "apps"))
+    blocked.chmod(0o000)
+    try:
+        outcome = await check_apps(repo_root=tmp_path)
+    finally:
+        blocked.chmod(0o755)
+    assert outcome.exit_code == ExitStatus.VALIDATION_ERROR
+    assert "[Configuration Error] ADKBOX_APPS_DIR" in outcome.stderr
+
+
 @pytest.mark.parametrize(
     ("folder", "file_name", "reason"),
     [("my-app", "agent.py", "my-app"), ("yaml_app", "root_agent.yaml", "agent.py")],

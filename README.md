@@ -230,8 +230,8 @@ This repository ships ready-to-use VS Code GitHub Copilot customizations for bot
   * **`adkbox-developer`** — Full engineering specialist for scaffolding new `adk_apps/*`, evolving `agent_bridge/` / `src/`, writing offline tests, and running the quality gates.
 * **Skills you start yourself (type `/` in Copilot Chat):**
   * `/adkbox-review` — Review your uncommitted changes, or code in `/src` or in a folder you added.
-  * `/adkbox-new-app` — Scaffold, register in `AGENTS.md`, and verify a new standalone Google ADK app.
-  * `/adkbox-verify` — Run Ruff, Pyrefly, `pytest -W error`, CLI smoke checks, ADK `AgentLoader`, the JSON settings blocks in `docs/outer-sandbox.md`, and the project records check.
+  * `/adkbox-new-app` — Build a new Google ADK app, in your own folder or in `adk_apps/`, and check it without a model call.
+  * `/adkbox-verify` — Run Ruff, Pyrefly, `pytest -W error`, CLI smoke checks, the check of all apps, ADK `AgentLoader`, the JSON settings blocks in `docs/outer-sandbox.md`, and the project records check.
 * **On-Demand Skills (loaded automatically or via `/<skill-name>`):**
   * [`adkbox-sandbox-orchestration`](./.github/skills/adkbox-sandbox-orchestration/SKILL.md) — Sandbox script recipes, `pydantic-monty` rules, exit-code recovery, and untrusted-output safety.
   * [`adkbox-app-and-bridge-dev`](./.github/skills/adkbox-app-and-bridge-dev/SKILL.md) — App scaffolding templates, flat Hexagonal import rules, mount safety, and verification workflows.
@@ -305,7 +305,7 @@ Exit codes Copilot will see:
 | `[Output Limit Exceeded]`                               | The script printed more than 64 KiB; only the head and tail are shown. Ask Copilot to print a short summary instead. |
 | `[Script Timeout]`                                      | The script ran longer than the wall-clock limit (`ADK_SCRIPT_TIMEOUT_SECS` in `.env`, default 600 s). Ask Copilot to make fewer sequential calls, or raise the limit. |
 | `[Sandbox Error]` with `failed to spawn`                 | The sandbox program did not start. Check that antivirus software or an outer sandbox does not block it, then run `uv sync` in a normal terminal. |
-| `[App Skipped] <app>: …`                                | That app failed to load or start: its `agent.py` raised an error, defines no valid `app` / `root_agent`, or has a wrong plugin setup. The other apps still work. Run the runner with `--check` to see each problem, and fix it with [the guide](./docs/build-an-app.md). |
+| `[App Skipped] <app>: …`                                | That app failed to load or start. For example, its folder name is not allowed, its `agent.py` raised an error or defines no valid `app` / `root_agent`, or its plugin setup is wrong. The other apps still work. Run the runner with `--check` to see each problem, and fix it with [the guide](./docs/build-an-app.md). |
 | `[Configuration Error] ADKBOX_APPS_DIR …`                | The setting names a wrong folder. It must be the full path of the folder that holds your app folders. |
 | `[App Cleanup Failed] …`                                | An app raised an error while it shut down, after the script ended. The script's output and exit code are still valid, so do not rerun it. Fix the app's plugin or toolset. |
 | You need the ADK logs                                   | ADK and GenAI logs are hidden by default. Start the runner with `ADKBOX_DEBUG=1` in front of the command (for example `ADKBOX_DEBUG=1 .venv/bin/python -m agent_bridge.run_adk_sandbox`). In PowerShell, run `$env:ADKBOX_DEBUG = "1"` first. |
@@ -447,6 +447,7 @@ Run `git config core.hooksPath docs/project-records/tools` once in each new clon
 | `uv run pytest -m live`        | Run the live end-to-end Gemini tests (needs `GOOGLE_API_KEY`, uses its quota)                                                           |
 | `uv run python -m evals.review_quality` | Count the known bugs that `reviewer` finds in `evals/samples`. Run it before and after a change of the instruction or the model (one model call) |
 | `python3 docs/project-records/tools/records.py check` | Check the project records (Windows: `python`) |
+| `.venv/bin/python -m agent_bridge.run_adk_sandbox --check` | List all apps with their models and problems, without a model call (Windows: `.venv\Scripts\python.exe`) |
 | `uv run adk web adk_apps`      | Start standalone Google ADK Developer Web UI                                                                                            |
 
 ---
@@ -457,7 +458,7 @@ Run `git config core.hooksPath docs/project-records/tools` once in each new clon
   Outer IDE/CLI sandboxes restrict network access (blocking `pypi.org`) and certain user cache directories. Invoking the virtual environment's Python binary directly avoids `uv` resolution checks inside restricted sandboxes; install or update packages with `uv sync` / `uv add` from a normal unsandboxed terminal.
 * **What do the sandbox runner exit codes mean?**
   * `0` — Script type-checked and executed cleanly.
-  * `1` — Sandbox runtime error (e.g., blocked path outside the readable folders, memory/CPU/output cap exceeded, wall-clock timeout, or upstream ADK error).
-  * `2` — Pre-execution validation failure (empty `stdin`, no piped script, a wrong script path, a script or `.env` that is not UTF-8, `ty` static type-check failure, Python syntax error, a malformed setting in `.env`, a mount directory that is missing or cannot be read, or a mount that is not allowed, such as one that contains a secret file).
+  * `1` — Sandbox runtime error (e.g., blocked path outside the readable folders, memory/CPU/output cap exceeded, wall-clock timeout, or upstream ADK error). With `--check`: at least one app has a problem.
+  * `2` — Pre-execution validation failure (empty `stdin`, no piped script, a wrong script path, a script or `.env` that is not UTF-8, `ty` static type-check failure, Python syntax error, a wrong setting in `.env`, such as an `ADKBOX_APPS_DIR` folder without an app, a mount directory that is missing or cannot be read, or a mount that is not allowed, such as one that contains a secret file).
 * **Why can't I `import httpx` or use `async with` inside a piped sandbox script?**
-  `pydantic-monty` is a minimal Rust Python interpreter designed for safe orchestration. Use its built-in stdlib modules (`asyncio` (`gather`, `sleep`), `pathlib`, `json`, `re`, `csv`, `collections`, `dataclasses`, `itertools`, `functools`, `math`) inside piped scripts, and place rich third-party tools or SDK integrations inside standalone `adk_apps/<app>/` tools on the host.
+  `pydantic-monty` is a minimal Rust Python interpreter designed for safe orchestration. Use its built-in stdlib modules (`asyncio` (`gather`, `sleep`), `pathlib`, `json`, `re`, `csv`, `collections`, `dataclasses`, `itertools`, `functools`, `math`) inside piped scripts, and place rich third-party tools or SDK integrations in the tools of an app, which run on the host. [The guide for apps](./docs/build-an-app.md) shows how.

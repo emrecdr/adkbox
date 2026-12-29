@@ -131,5 +131,6 @@ Respect these import boundaries (AST tests verify the forbidden imports):
    - Read `/src/service.py` → exit `0`
    - `await reviewer.ask(123)` → exit `2` (`[TypeCheck Error]`)
    - `Path("/src/../.env").read_text()` → exit `1` (`[Sandbox Runtime Error]`)
+   - `--check` in place of a script → exit `0`, with one `[App OK]` line per app
 3. If the architecture, security model, or sandbox limits changed, update [docs/project-records/ARCHITECTURE.md](../../../docs/project-records/ARCHITECTURE.md). If an error header, limit, or setting changed, update `AGENTS.md`, `README.md`, `CLAUDE.md`, and the `adkbox-sandbox-orchestration` skill together.
 4. Run the project records check from [AGENTS.md](../../../AGENTS.md).

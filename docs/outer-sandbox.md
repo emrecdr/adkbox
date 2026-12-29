@@ -25,7 +25,9 @@ These optional settings limit what the terminal commands of a coding agent can r
 }
 ```
 
-This sandbox can block folders outside the workspace. When you set `ADKBOX_EXTRA_MOUNTS`, add the same folders to `readonlyPaths`, on macOS and on Windows. If a folder stays blocked, the runner stops with `[Mount Error]`. In Copilot, `/sandbox policy` shows which paths the session can reach.
+This sandbox can block folders outside the workspace. When you set `ADKBOX_EXTRA_MOUNTS`, add the same folders to `readonlyPaths`, on macOS and on Windows. If a folder stays blocked, the runner stops with `[Mount Error]`. Do the same with the folder in `ADKBOX_APPS_DIR`: if it stays blocked, the runner stops with `[Configuration Error]`. In Copilot, `/sandbox policy` shows which paths the session can reach.
+
+`allowedDomains` lists only the Gemini API. When an own app uses another provider, add its host name, on macOS and on Windows. For Azure OpenAI, this is the host name in `AZURE_OPENAI_ENDPOINT`, for example `your-resource.openai.azure.com`.
 
 On macOS, this sandbox blocks the certificate service of the system. Gemini calls then fail with `OSStatus -26276`. Set `SSL_CERT_FILE=/etc/ssl/cert.pem` in `.env`.
 

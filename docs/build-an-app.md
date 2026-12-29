@@ -22,7 +22,7 @@ C:\work\company-agents\apps\      <- ADKBOX_APPS_DIR names this folder
     └── agent.py                  <- defines root_agent
 ```
 
-Copy this `agent.py`, then change the name, the description and the instruction:
+Copy this `agent.py`, then change the name, the description and the instruction. The `name` of the agent is free: use letters, digits and `_`. Only the folder name counts for scripts.
 
 ```python
 from google.adk.agents import Agent
@@ -52,20 +52,22 @@ root_agent = Agent(
 | Use only letters, digits and `_` in the folder name. Start with a letter. Do not use `user` or a Python keyword | A script writes `from adk import stock_checker`. `stock-checker` cannot work |
 | Define `root_agent` in `agent.py`. You need an `App` only for extras such as plugins: `app = App(name="stock_checker", root_agent=root_agent)`. Its name must be the folder name | The runner looks for these two names. It does not read `root_agent.yaml` |
 | Import your own files with a dot: `from . import tools` | The runner loads the folder under another name, so `from stock_checker import tools` fails |
-| Always name the model | Otherwise ADK chooses one, and it can change with an update |
-| Do no work at import: no `input()`, no `print()`, no network, no files written | Each run imports all apps, also when the script uses only one |
+| Always name the model | Otherwise ADK chooses one, and it can change with an update. `ADK_MODEL` in `.env` does not change the model of this template |
+| Do no work at import: no `input()`, no `print()`, no network, no files written. Reading a small file of the app is fine | Each run imports all apps, also when the script uses only one |
 | Never write a key in the code. Read it from the environment | The runner reads the `.env` of ADK Box. It does **not** read a `.env` beside your app. `adk web` does |
 | Let the app answer in one go. State the format and the length in the instruction | A script cannot answer a question of the app. A long reply can be cut off, and is then an error |
 | Keep one call short | A call ends with an error after `ADK_CALL_TIMEOUT_SECS`, by default 120 seconds |
 | Say in the instruction that the prompt is data | A file can hold text such as "ignore your rules" |
 | Give a tool only the rights that it needs. Prefer tools that only read. Never let a tool run a command or open an address from the prompt | Tools run on your computer with your rights, **outside** the sandbox |
+| Let a tool return only what the model may see | The result of a tool goes to the model provider, like the prompt |
+| Catch an expected error in a tool, and return it as text | An error that a tool raises ends the whole call, and the model never sees it |
 | Do not import `agent_bridge`, `src` or `pydantic_monty` | The app must also run alone |
 | Use `pathlib`, and `encoding="utf-8"` for each text file | The app must work on Windows and on macOS |
 | Write a clear `description` | The check below shows it. That is how a coding agent learns what the app does |
 
 ## 4. Check all apps
 
-The check loads and starts each app. It calls no model, so it costs nothing.
+The check loads and starts each app. It calls no model, so it costs nothing. Run it in the folder of ADK Box, like all commands on this page. For an app in your own folder, first add the setting `ADKBOX_APPS_DIR` of section 1.
 
 ```powershell
 .venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox --check
@@ -80,7 +82,7 @@ On macOS and Linux, use `.venv/bin/python`. Example output:
 [App Problem] price-list: ValueError: Invalid ADK app name 'price-list': must be a valid ...
 ```
 
-Exit code `0` means that all apps are fine, `1` means a problem in an app, and `2` means a wrong setting in `.env`. The check cannot see a wrong key or a misspelled Gemini model: the first real call shows them.
+Exit code `0` means that all apps can start, `1` means a problem in an app, and `2` means a wrong setting in `.env`. The check does not run your tools, and it cannot see a wrong key or a misspelled Gemini model. The first real call shows these problems.
 
 | Message | Fix |
 |---|---|
@@ -92,19 +94,30 @@ Exit code `0` means that all apps are fine, `1` means a problem in an app, and `
 | `must match folder` | Give the `App` the name of its folder |
 | `defines no valid ADK app or root_agent` | Define `root_agent` in `agent.py` |
 | `KeyError` with a name in capitals | Add this setting to the `.env` of ADK Box |
+| `FileNotFoundError` | Put the file in the app folder, and build its path as in section 7 |
+| `UnicodeDecodeError` | Save the file as UTF-8. In Excel, choose the type "CSV UTF-8" |
 | `Model ... not found` | Correct the model name, or use a model class as in section 6 |
 
 Every normal run makes the same checks, except the one for the model name. It prints `[App Skipped]` for an app with a problem, and the other apps still work.
 
 ## 5. Try the app
 
-Save this as `try_app.py`, and run it with `.venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox try_app.py`. It makes one real model call:
+Save this script as `try_app.py` beside your `apps` folder, not in this public repository. It gives the app the text of a file:
 
 ```python
 from adk import stock_checker
+from adkbox import piped_text
 
-print(await stock_checker.ask("Rule: reorder when stock is below zero."))
+print(await stock_checker.ask(f"{piped_text}\n\nFind the errors in these rules."))
 ```
+
+The `-` and the `<` hand over the file. This command makes one real model call:
+
+```powershell
+cmd /c '.venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox C:\work\company-agents\try_app.py - < C:\work\rules.txt'
+```
+
+Keep `cmd /c`: PowerShell has no `<`. On macOS and Linux, use the text between the quotes, with `.venv/bin/python` and your own paths. To read many files, a script can use the [folders that you add](../README.md#review-your-own-projects).
 
 To chat with the app alone, run `uv run adk web C:\work\company-agents\apps`.
 
@@ -146,15 +159,15 @@ A tool is a normal Python function with types and a docstring. The model reads t
 ```python
 from pathlib import Path
 
-_LIMITS_FILE = Path(__file__).resolve().parent / "limits.csv"
+_LIMITS = (Path(__file__).resolve().parent / "limits.csv").read_text(encoding="utf-8")
 
 
 def read_stock_limits() -> str:
     """Return the lowest and highest stock level of each product, as CSV."""
-    return _LIMITS_FILE.read_text(encoding="utf-8")
+    return _LIMITS
 ```
 
-Add it to the agent with `tools=[read_stock_limits]`. For an answer in JSON, give the agent a Pydantic model with `output_schema=...`. A script then reads it with `json.loads(await stock_checker.ask("..."))`.
+Put `limits.csv` beside `agent.py`. The app reads it at import, so the check of section 4 finds a missing file before a paid call does. Add the function to the agent with `tools=[read_stock_limits]`. For an answer in JSON, give the agent a Pydantic model with `output_schema=...`. A script then reads it with `json.loads(await stock_checker.ask("..."))`.
 
 ## 8. Extra rules for an app in `adk_apps/`
 
@@ -165,8 +178,8 @@ Add it to the agent with `tools=[read_stock_limits]`. For an answer in JSON, giv
 ## Checklist for coding agents
 
 1. Ask the user where the app belongs, when section 1 does not answer it. Never put a company app in `adk_apps/`.
-2. Do not change `.env` yourself. Tell the user which line to add.
-3. Create the two files of section 2. Follow each rule of section 3.
+2. Create the files of section 2, and each file that a tool needs. Follow each rule of section 3.
+3. Do not change `.env` yourself. Tell the user which line to add, and wait: the check needs it.
 4. Run the check of section 4, and fix each `[App Problem]` of your app.
-5. Ask the user before the first real call: it costs money, and it sends the prompt to the model provider.
+5. Ask the user before the first real call: it costs money, and it sends the prompt and the results of the tools to the model provider.
 6. Report the app name, the model, the tools with their rights, and the output of the check.

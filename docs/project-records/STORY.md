@@ -33,3 +33,10 @@ Format:
 - What happened: `recipes/review.py` now reviews files, folders and diffs, and lists a finding apart when its quoted code does not exist. A personal skill brings it to all projects. The runner refuses more names of secret files. `evals/` can count the known bugs that `reviewer` finds.
 - What changed our mind: one ready-made script replaced the scripts of the agents, see decision `2026-12-23-review-changes-with-a-ready-made-script`. One limit for model calls and file reads was too low, see decision `2026-12-23-limit-model-calls-and-file-reads-separately`.
 - Where we stand now: the offline tests pass on Windows, macOS and Linux. The first real Gemini reviews finished on 2026-12-24, with `gemini-3.6-flash`, because the default model was overloaded on both days. The first real run of the review script did not confirm a correct finding: Gemini had left out the first `/` of the file name. The script now accepts such a name. No real Copilot session on Windows is proven yet.
+
+## 2026-12-25: your own apps, outside this repository (ffd2305)
+- Where we stood: the review of changes worked in any project. The runner loaded apps only from this public repository.
+- What we set out to do: serve the main use first, which is GitHub Copilot in VS Code on Windows, with projects in Azure DevOps.
+- What happened: own apps can stay in a private folder and can use Azure OpenAI. `--check` lists all apps and their problems without a model call. `docs/build-an-app.md` is the one guide for people and coding agents. The review script hides keys with a known form.
+- What changed our mind: `reviewer` and `architect` are only demo apps, and the product is the runner, see `VISION.md` and decision `2026-12-25-run-own-apps-from-a-folder`. A switch to `gemini-helium` was taken back after failed reviews, see decision `2026-12-22-default-model`.
+- Where we stand now: the offline tests pass on Windows, macOS and Linux. No real call to Azure and no real Copilot session on Windows is proven yet.

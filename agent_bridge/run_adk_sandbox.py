@@ -219,9 +219,9 @@ def _load_apps_dirs_from_env(repo_root: Path) -> list[Path]:
     if not value:
         return apps_dirs
     folder = Path(value)
-    if not folder.is_absolute() or not folder.is_dir():
-        raise ValueError(f"ADKBOX_APPS_DIR must be the full path of a folder, not '{value}'.")
     try:
+        if not folder.is_absolute() or not folder.is_dir():
+            raise ValueError(f"ADKBOX_APPS_DIR must be the full path of a folder, not '{value}'.")
         app_folders = list_app_folders(folder)
     except OSError as exc:
         raise ValueError(f"ADKBOX_APPS_DIR: cannot read {folder}: {exc.strerror}.") from None

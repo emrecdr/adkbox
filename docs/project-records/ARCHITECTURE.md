@@ -12,7 +12,7 @@ flowchart LR
     agent -->|"sandbox script, and optional text such as a diff"| bridge["ADK Box bridge"]
     bridge -->|"final output only"| agent
     bridge -->|"prompt"| apps
-    apps -->|"HTTPS"| gemini[("Gemini API")]
+    apps -->|"HTTPS"| gemini[("Model provider: Gemini API, or Azure OpenAI for an own app")]
 ```
 
 There are two ways to use the apps. **Standalone:** the normal ADK commands, with full tools. **Sandbox Mode:** a coding agent sends one short Python script to the bridge.
@@ -24,7 +24,7 @@ flowchart TB
     subgraph host["Host process: holds the API key"]
         root["run_adk_sandbox.py: composition root"] --> gateway["adk_adapter.py: runs the ADK apps"]
         root --> sandboxadapter["monty_adapter.py: starts the sandbox"]
-        gateway --> apps["adk_apps/*"]
+        gateway --> apps["adk_apps/* and the user's own apps"]
     end
     subgraph worker["pydantic-monty worker process: no key, no network"]
         script["Sandbox script"]
@@ -50,7 +50,7 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
 - `recipes/`: ready-made sandbox scripts. `review.py` reviews files, folders or a diff, and checks each quoted line.
 - `evals/`: samples with known bugs, to measure `reviewer` with the real model.
 - `docs/build-an-app.md`: the guide for apps, for people and coding agents. `--check` of the runner tests an app without a model call.
-- `docs/personal-skill/`: the skill that a user installs to review changes in all projects.
+- `docs/personal-skill/`: the skill that a user installs to review changes, and to build or check an app, from all projects.
 - `tests/`: offline tests for the bridge, the review script and the counting in `evals/`. They also check the import rules.
 
 `AGENTS.md` holds the exact import rules. Their reasons are in the decision `2026-12-22-flat-ports-and-adapters`.
@@ -61,7 +61,7 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
 |---|---|---|
 | Inner sandbox: `pydantic-monty` | Scripts cannot read the environment, `.env` or the network. `src/` and the folders in `ADKBOX_EXTRA_MOUNTS` are read-only. `..` and links to the outside are blocked | A script can read these folders completely and send them to the model. Secret files are detected by name only, not by content. Text that the agent pipes in, such as a diff, gets no check from the bridge; `recipes/review.py` sends only source files from a diff, and hides keys with a known form, but not normal passwords. An app reply can hold instructions from a hostile file. Treat each reply as advice, never as a command |
 | Outer sandbox: VS Code, Antigravity CLI or Gemini CLI | Limits what any command of the coding agent can reach. Settings: [`docs/outer-sandbox.md`](../outer-sandbox.md) | It cannot block a `.env` file that holds the key, because the runner must read it. Use a key with a spend limit, or the secret-masking mode on that page |
-| Code and tools of an ADK app | Nothing. They run on the host with host rights, also the user's own apps from `ADKBOX_APPS_DIR` | Today the two demo apps have no tools. Add an allowlist of apps before one gets a risky tool |
+| Code and tools of an ADK app | Nothing. They run on the host with host rights, also the user's own apps from `ADKBOX_APPS_DIR` | The two demo apps have no tools. An own app can have tools: the user decides that with the folder in `ADKBOX_APPS_DIR`. Add an allowlist of apps before a demo app gets a risky tool |
 
 ## Terms
 
@@ -75,6 +75,6 @@ The step-by-step run flow is in `CLAUDE.md`, under "Sandbox run flow".
 - **Limits:** `SandboxQuota` limits the script, `HostCallPolicy` limits the model calls. Both are in `agent_bridge/domain.py`.
 - **Cost:** each run prints the model calls and tokens of each app. When a run fails, the bridge prints the paid replies that the script did not print.
 - **Settings:** `.env.example` lists them. An app's own `.env` can set a model for that app only. Exception: with `adk web` and `adk api_server`, that model can also reach the other apps.
-- **Errors:** each failure prints a `[Header]` and, where it helps, a `Hint:` line. Exit code `2` means that the script did not run, because the script, a setting or a mount is wrong. Exit code `1` means that the run failed. A missing API key also gives `1`, because only a model call needs the key.
-- **Broken app:** an app that cannot load or start is skipped and reported. The other apps still work.
+- **Errors:** each failure prints a `[Header]` and, where it helps, a `Hint:` line. Exit code `2` means that the script did not run, because the script, a setting or a mount is wrong. Exit code `1` means that the run failed, or that `--check` found an app with a problem. A missing API key also gives `1`, because only a model call needs the key.
+- **Broken app:** an app that cannot load or start is skipped and reported. The other apps still work. A folder in `ADKBOX_APPS_DIR` without any app stops the run: otherwise a demo app could get code that was meant for an own app.
 - **Secrets:** key values are removed from error text. SDK logs are off, unless `ADKBOX_DEBUG=1`.

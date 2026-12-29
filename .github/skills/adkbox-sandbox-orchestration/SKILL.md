@@ -1,6 +1,6 @@
 ---
 name: adkbox-sandbox-orchestration
-description: Orchestrate local Google ADK apps (reviewer, architect, and custom adk_apps) in Sandbox Mode by piping type-checked Python scripts into agent_bridge.run_adk_sandbox. Activate whenever the user asks to "use adkbox", run reviewer or architect, or perform multi-agent code reviews and architecture plans.
+description: Orchestrate local Google ADK apps (reviewer, architect, and the user's own apps) in Sandbox Mode by piping type-checked Python scripts into agent_bridge.run_adk_sandbox. Activate whenever the user asks to "use adkbox", run reviewer or architect, or perform multi-agent code reviews and architecture plans.
 ---
 
 # ADK Box Sandbox Mode Orchestration

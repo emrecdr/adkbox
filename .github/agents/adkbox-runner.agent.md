@@ -1,6 +1,6 @@
 ---
 name: adkbox-runner
-description: Run local Google ADK apps (reviewer, architect, and discovered adk_apps) in Sandbox Mode to audit code and design lean Hexagonal/DDD plans without modifying workspace files.
+description: Run local Google ADK apps (reviewer, architect, and the user's own apps) in Sandbox Mode to audit code and design lean Hexagonal/DDD plans without modifying workspace files.
 tools: ['read', 'search', 'execute']
 ---
 

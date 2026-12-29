@@ -70,7 +70,7 @@ Three folders support them:
 3. An injected `gateway` (tests) is used as-is, and `.env` is never read. Otherwise the root
    loads `.env`, parses `HostCallPolicy` from `ADK_MAX_CONCURRENCY` / `ADK_CALL_TIMEOUT_SECS`
    and the script wall-clock limit from `ADK_SCRIPT_TIMEOUT_SECS`, adds the mounts from
-   `ADKBOX_EXTRA_MOUNTS`, checks the folder in `ADKBOX_APPS_DIR`, and calls
+   `ADKBOX_EXTRA_MOUNTS`, checks the folder in `ADKBOX_APPS_DIR` (a folder without an app is an error), and calls
    `application.validate_sandbox_request()` before any app loads.
    Then it calls `adk_adapter.discover_adk_apps()` and opens `AdkRunnerGateway` (one `InMemoryRunner` per app).
    `RunSandboxScriptUseCase.execute()` validates every request again, also with an injected gateway.
@@ -100,7 +100,8 @@ Three folders support them:
   whose `agent.py` raises, exits, or defines no valid `app` / `root_agent`, or whose `App.name`
   differs from the folder name, goes to `.failures`; the other apps still load. So does a folder with a
   name that is not a valid `AppName`, or without `agent.py`.
-- `check_apps()` (`--check`) starts and stops each app and looks up its models, without a model call.
+- `check_apps()` (`--check`) starts and stops each app and looks up its models, without a model call. It prints
+  `[Apps Folder]`, `[App OK]` and `[App Problem]` lines, and exits with `1` when an app has a problem.
 - Uses the module-level `app` when it is an `App`. Otherwise wraps `root_agent`.
 - A non-default apps directory is imported under a synthetic namespace without changing
   `sys.path`. This is why code inside an app must use relative imports.
