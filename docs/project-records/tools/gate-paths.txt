@@ -3,3 +3,4 @@
 pyproject.toml
 agent_bridge/ports.py
 .github/workflows/**
+docs/project-records/HARD_RULES.md
