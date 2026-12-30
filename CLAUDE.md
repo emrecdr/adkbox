@@ -31,6 +31,8 @@ uv run adk web adk_apps                    # standalone ADK web UI for all apps
 uv run adk run adk_apps/reviewer           # standalone terminal chat with one app
 ```
 
+- uv takes a new release only after a waiting period (`exclude-newer` in `pyproject.toml`). Ask the user before
+  you make an exception with `exclude-newer-package`.
 - A change is done only when all four gates pass: `ruff check`, `ruff format --check`,
   `pyrefly check`, and `pytest -W error`.
 - `-W error` is deliberate. Any warning fails the suite.

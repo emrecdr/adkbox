@@ -30,6 +30,13 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["adk_apps", "agent_bridge", "src"]
 
+[tool.uv]
+# uv takes a release only at this age. A bad release is often found and removed in that time.
+# An index that gives no upload times needs UV_EXCLUDE_NEWER=false, see the troubleshooting table in README.md.
+exclude-newer = "P10D"
+# An older uv ignores the wait, or does not know UV_EXCLUDE_NEWER=false.
+required-version = ">=0.12"
+
 [tool.ruff]
 target-version = "py312"
 line-length = 100

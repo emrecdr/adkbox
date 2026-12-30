@@ -51,7 +51,7 @@ Mode B (Sandbox Mode for Copilot & Gemini)
 ## Prerequisites
 
 * **Python `3.13`** (supports Python `>=3.12`)
-* **[`uv`](https://docs.astral.sh/uv/)** package and environment manager
+* **[`uv`](https://docs.astral.sh/uv/)** `0.12` or newer, the package and environment manager
 * A scoped **[Google Gemini API key](https://aistudio.google.com/apikey)** *(required only for live LLM calls—all offline architecture, type-check, and sandbox tests run without an API key)*
 
 ---
@@ -295,6 +295,7 @@ Exit codes Copilot will see:
 | `OSStatus -26276` on macOS                              | The terminal sandbox blocks the macOS certificate service. Set `SSL_CERT_FILE=/etc/ssl/cert.pem` in `.env`. |
 | `uv sync` fails to build `pydantic-monty` on a Windows ARM laptop | That package has no Windows ARM version. Run `uv sync --python cpython-3.13-windows-x86_64` to use x64 Python. |
 | `uv sync` gets `403` from `files.pythonhosted.org`       | Your network allows only a company package index. Set `UV_DEFAULT_INDEX` to its URL and run `uv sync`. Do not commit the `uv.lock` changes this makes. |
+| `uv` says `filtered by exclude-newer`                     | `uv` takes a new release only after a waiting period (`exclude-newer` in `pyproject.toml`). Use an older version, or wait. A company index that gives no upload times makes `uv` refuse every package. Then set `UV_EXCLUDE_NEWER` to `false` together with `UV_DEFAULT_INDEX`. This turns the waiting period off. |
 | `No script on stdin` with usage text                    | The runner was started without a piped script. Ask Copilot to pipe the script (heredoc `<<'PY' … PY` on macOS, a here-string piped with `\|` on Windows). |
 | `at most 50 model calls`                                 | The script made too many `ask()` calls. Ask Copilot to split the work across runs. |
 | `suspension limit 1000 exceeded`                        | The script made too many file operations. Ask Copilot to name a smaller folder. |
