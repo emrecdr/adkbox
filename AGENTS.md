@@ -52,15 +52,16 @@ Sandbox Python environment (`pydantic-monty`):
 
 Architecture & Dependency Rules (Pragmatic Hexagonal / Clean / Tactical DDD):
 1. **Bounded-context isolation:** Keep `adk_apps/` 100% decoupled from `agent_bridge/`, `src/`, and `pydantic_monty`. To build or change an app, in any folder, follow `docs/build-an-app.md`.
-2. **Flat inward dependency rings (no Java-style folder sprawl):**
-   - `domain.py`: Pure stdlib frozen/slotted `@dataclass` Value Objects & domain invariants—zero SDK or adapter imports.
+2. **Flat inward dependency rings:**
+   - `domain.py`: Pure stdlib frozen/slotted `@dataclass` Value Objects & domain invariants.
    - `ports.py`: `typing.Protocol` boundaries—imports only stdlib and `domain.py`.
-   - `application.py` / `service.py`: Use-case orchestration—imports only `domain.py` and `ports.py` (no `stdio`, `.env`, or SDK imports).
+   - `application.py` / `service.py`: Use-case orchestration—imports only `domain.py` and `ports.py` (no `stdio`).
    - Driven adapters (`adk_adapter.py`, `monty_adapter.py`, `adapters.py`): Implement ports without importing sibling adapters, `os`, `dotenv`, or writing directly to `stdio`.
    - Composition root (`run_adk_sandbox.py`): Sole place in `agent_bridge/` for `.env` loading, env config parsing, adapter wiring, and `stdio` output.
 3. **Non-goals:** No MCP servers, A2A servers, `uvicorn` HTTP bridges, DI containers, or Docker.
 4. **Windows and macOS:** Every change must work on both. Pass `encoding=` explicitly for every text file.
 5. **Quality gates:** Verify all host code changes with `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyrefly check`, and `uv run pytest -W error`.
+6. **Package too new for uv:** Use an older version. Ask the user before you add `exclude-newer-package`.
 
 ## Project records
 
