@@ -5,11 +5,11 @@ When the user asks to "use adkbox" or mentions the local `reviewer` / `architect
 - **Windows (PowerShell):** `.venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox`. Run `$OutputEncoding = [Text.Encoding]::UTF8` before the pipe. Without it, Windows PowerShell 5.1 silently turns every non-ASCII character into `?`.
 - **Script file instead of a pipe:** save the script as a UTF-8 `.py` file and add its path as the first argument. Use it when a terminal breaks a long pipe. The script reads later arguments, and with a `-` also the piped text, with `from adkbox import args, piped_text`.
 
-To review code, run `recipes/review.py` instead of your own script. It checks each quoted line, and prints severity, `file:line`, problem and fix:
+To review code, run `recipes/review.py` instead of your own script. It checks each quoted line and prints the findings:
 - **Files or folders:** `.venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py /src/service.py`
-- **Uncommitted changes:** `git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -`. On Windows, put the whole line in `cmd /c '...'`, because a pipe of Windows PowerShell changes the text. This diff leaves out new files (`git ls-files --others --exclude-standard`): review each one with `--no-index /dev/null FILE` in place of `HEAD`.
+- **Uncommitted changes:** `git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -`. On Windows, put the whole line in `cmd /c '...'`: a PowerShell pipe changes the text. This diff leaves out new files (`git ls-files --others --exclude-standard`). Add each one: `(git diff HEAD; git diff --no-index /dev/null FILE) | ...`, on Windows with `&`. For a whole branch, use `--merge-base origin/main` in place of `HEAD`.
 
-Available virtual modules (type-checked with `ty` before execution):
+Available virtual modules:
 - `from adk import reviewer, architect`
 - `await reviewer.ask(prompt: str, session_id: str | None = None) -> str` — Code review in any language.
 - `await architect.ask(prompt: str, session_id: str | None = None) -> str` — Lean design and refactoring plans.
@@ -51,7 +51,7 @@ Sandbox Python environment (`pydantic-monty`):
 8. When a script fails, `[Unprinted Replies]` on stderr shows the replies that it did not print. They are paid: use them instead of asking again. `[Usage] <app>` shows model calls and tokens. For a quota error, the `Hint:` line says whether a rerun can help.
 
 Architecture & Dependency Rules (Pragmatic Hexagonal / Clean / Tactical DDD):
-1. **Bounded-context isolation:** Keep `adk_apps/` 100% decoupled from `agent_bridge/`, `src/`, and `pydantic_monty`. To build or change an app, in any folder, follow `docs/build-an-app.md`.
+1. **Bounded-context isolation:** Keep `adk_apps/` decoupled from `agent_bridge/`, `src/`, and `pydantic_monty`. To build or change an app, in any folder, follow `docs/build-an-app.md`.
 2. **Flat inward dependency rings:**
    - `domain.py`: Pure stdlib frozen/slotted `@dataclass` Value Objects & domain invariants.
    - `ports.py`: `typing.Protocol` boundaries—imports only stdlib and `domain.py`.

@@ -47,7 +47,7 @@ Always invoke the `.venv` Python interpreter directly (outer IDE/CLI sandboxes b
   git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -
   ```
 
-  On Windows, pipe a diff with `cmd /c 'git diff HEAD | .venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox recipes/review.py -'`. A pipe of Windows PowerShell changes the text.
+  On Windows, pipe a diff with `cmd /c 'git diff HEAD | .venv\Scripts\python.exe -m agent_bridge.run_adk_sandbox recipes/review.py -'`. A pipe of Windows PowerShell changes the text. `AGENTS.md` shows how to add new files to the same run, and how to review a whole branch.
 
 ## 2. Pre-Registered Virtual API & Mounts
 

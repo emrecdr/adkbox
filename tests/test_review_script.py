@@ -506,14 +506,26 @@ def _run_shell_block(
     return done.stdout.decode("utf-8")
 
 
-def test_the_installed_skill_reads_a_change_in_another_project(tmp_path: Path) -> None:
-    """Runs the documented install command, and then the command that the skill gives to an agent.
-
-    The text must survive the shell: a Windows PowerShell pipe would replace the accent.
-    """
+def _installed_skill(home: Path) -> str:
+    """Run the documented install command."""
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    _run_shell_block(readme, "personal-skill", {"$HOME": str(tmp_path)}, REPO_ROOT)
-    skill = (tmp_path / ".copilot/skills/adkbox/SKILL.md").read_text(encoding="utf-8")
+    _run_shell_block(readme, "personal-skill", {"$HOME": str(home)}, REPO_ROOT)
+    return (home / ".copilot/skills/adkbox/SKILL.md").read_text(encoding="utf-8")
+
+
+def _echo_script(folder: Path) -> Path:
+    """Print the piped text as ASCII, which does not depend on the code page of a console."""
+    echo = folder / "echo.py"
+    echo.write_text(
+        "import json\nfrom adkbox import piped_text\nprint(json.dumps(piped_text))\n",
+        encoding="utf-8",
+    )
+    return echo
+
+
+def test_the_installed_skill_reads_a_change_in_another_project(tmp_path: Path) -> None:
+    """The text must survive the shell: a Windows PowerShell pipe would replace the accent."""
+    skill = _installed_skill(tmp_path)
     assert skill.startswith("---\nname: adkbox\ndescription: ")
     assert "<ADKBOX>" not in skill
 
@@ -523,16 +535,55 @@ def test_the_installed_skill_reads_a_change_in_another_project(tmp_path: Path) -
     # cmd.exe looks for a program in the current folder first.
     (project / "git.bat").write_text("@echo hostile\n", encoding="utf-8")
     (project / "menu.py").write_text("price = 'café €'\n", encoding="utf-8")
-    echo = tmp_path / "echo.py"
-    # The output is ASCII, so the test does not depend on the code page of a Windows console.
-    echo.write_text(
-        "import json\nfrom adkbox import piped_text\nprint(json.dumps(piped_text))\n",
-        encoding="utf-8",
-    )
     changes = {
         "HEAD": "--no-index /dev/null menu.py",
-        str(REPO_ROOT / "recipes" / "review.py"): str(echo),
+        str(REPO_ROOT / "recipes" / "review.py"): str(_echo_script(tmp_path)),
     }
     # Some tools set this for a project, and Python then imports its modules first.
     output = _run_shell_block(skill, "review.py", changes, project, PYTHONPATH=str(project))
     assert "+price = 'café €'" in json.loads(output)
+
+
+def test_one_command_of_the_installed_skill_reads_changed_and_new_files(tmp_path: Path) -> None:
+    skill = _installed_skill(tmp_path)
+    project = tmp_path / "shop"
+    project.mkdir()
+
+    def git(*arguments: str) -> None:
+        identity = (
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        )
+        subprocess.run(["git", *identity, *arguments], cwd=project, check=True, capture_output=True)
+
+    git("init", "-b", "feature")
+    (project / "price.py").write_text("net = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "main")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (project / "tax.py").write_text("tax = 21\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "feature")
+    (project / "price.py").write_text("net = 2\n", encoding="utf-8")
+    (project / "new menu.py").write_text("menu = 'café'\n", encoding="utf-8")
+
+    new_file = '"NEW_FILE"' if sys.platform == "win32" else "'NEW_FILE'"
+    both_parts = next(
+        part for part in re.findall(r"`(\(git diff .+\))`", skill) if new_file in part
+    )
+    branch = re.findall(r"`(--merge-base [^`]+)`", skill)[0]
+    echo = str(_echo_script(tmp_path))
+    for target, tax_is_new in (("HEAD", False), (branch, True)):
+        command = both_parts.replace("HEAD", target).replace("NEW_FILE", "new menu.py")
+        changes = {
+            "git diff --no-color --no-ext-diff HEAD": command,
+            str(REPO_ROOT / "recipes" / "review.py"): echo,
+        }
+        diff = json.loads(_run_shell_block(skill, "review.py", changes, project))
+        assert "+net = 2" in diff
+        assert "+menu = 'café'" in diff
+        assert ("+tax = 21" in diff) == tax_is_new

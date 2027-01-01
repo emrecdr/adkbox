@@ -17,9 +17,11 @@ from types import ModuleType
 
 import pytest
 import yaml
+from google.adk.agents import Agent, BaseAgent, ParallelAgent, SequentialAgent  # pyrefly: ignore[deprecated]
 from google.adk.apps import App
 from google.adk.models import BaseLlm, Gemini, LlmCapabilities, LlmRequest, LlmResponse
 from google.adk.plugins.base_plugin import BasePlugin
+from google.adk.workflow import START, BaseNode, JoinNode, Workflow
 from google.genai import types
 
 from adk_apps.architect import agent as architect_agent
@@ -627,6 +629,35 @@ async def test_the_guide_shows_an_app_and_a_report_that_are_correct(
     assert problem.startswith(example.removesuffix(" ..."))
 
 
+async def test_the_python_programs_in_the_guide_work_as_apps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The separate program must also get and return letters outside ASCII on Windows."""
+    guide = (REPO_ROOT / "docs" / "build-an-app.md").read_text(encoding="utf-8")
+    examples = re.findall(r"```python\n(.*?)```", guide, re.S)
+    own_function = next(example for example in examples if "def net_price(" in example)
+    other_program = next(example for example in examples if "subprocess.run(" in example)
+    program = tmp_path / "main.py"
+    program.write_text("import sys\nprint(sys.stdin.read().upper())\n", encoding="utf-8")
+    for shown, path in (
+        (r'r"C:\work\price-tool\.venv\Scripts\python.exe"', sys.executable),
+        (r'r"C:\work\price-tool\main.py"', str(program)),
+    ):
+        assert shown in other_program
+        other_program = other_program.replace(shown, repr(path))
+    (tmp_path / "src").mkdir()
+    _write_minimal_app(tmp_path / "own", "net_price", own_function)
+    _write_minimal_app(tmp_path / "own", "price_tool", other_program)
+    monkeypatch.setenv("ADKBOX_APPS_DIR", str(tmp_path / "own"))
+
+    outcome = await run_script(
+        "from adk import net_price, price_tool\n"
+        "print(await net_price.ask('121'), await price_tool.ask('café €'))",
+        repo_root=tmp_path,
+    )
+    assert outcome.stdout == "100.00 CAFÉ €\n\n", outcome.stderr
+
+
 def test_check_option_of_the_runner_accepts_the_apps_of_this_repository() -> None:
     result = subprocess.run(
         [sys.executable, "-m", "agent_bridge.run_adk_sandbox", "--check"],
@@ -789,6 +820,85 @@ async def test_adk_runner_gateway_offline_lifecycle_sessions_and_redaction() -> 
     ) as slow_gateway:
         with pytest.raises(TimeoutError, match="timed out"):
             await slow_gateway.ask(AppName("reviewer"), "slow prompt")
+
+
+def _fake_agent(name: str) -> Agent:
+    return Agent(name=name, model=DeterministicFakeLlm(model="fake", reply_text=f"{name} says é"))
+
+
+async def _ask_once(root: BaseNode) -> str:
+    name = AppName("tried")
+    async with AdkRunnerGateway({name: App(name="tried", root_agent=root)}) as gateway:
+        return await gateway.ask(name, "hello")
+
+
+def _shout(node_input: str) -> str:
+    return node_input.upper()
+
+
+def _count(node_input: str) -> dict[str, object]:
+    return {"text": node_input, "letters": len(node_input)}
+
+
+async def test_the_answer_of_a_workflow_is_the_result_of_its_last_step() -> None:
+    """The text of an earlier agent is not the answer."""
+    workflows = {
+        "HELLO": [(START, _shout)],
+        '{"text":"hello","letters":5}': [(START, _count)],
+        "SAFETY SAYS É": [(START, _fake_agent("safety"), _shout)],
+        "style says é": [(START, _shout, _fake_agent("style"))],
+    }
+    for answer, edges in workflows.items():
+        assert await _ask_once(Workflow(name="steps", edges=edges)) == answer
+
+    both = (_fake_agent("safety"), _fake_agent("style"))
+    answer = await _ask_once(Workflow(name="steps", edges=[(START, both, JoinNode(name="all"))]))
+    assert json.loads(answer) == {"safety": "safety says é", "style": "style says é"}
+
+
+async def test_a_slow_side_step_does_not_replace_the_result_of_a_workflow() -> None:
+    async def report(node_input: str) -> str:
+        await asyncio.sleep(0.05)
+        return f"report about {node_input}"
+
+    def save(node_input: str) -> None:
+        del node_input
+
+    for step, answer in ((_shout, "HELLO"), (_fake_agent("style"), "style says é")):
+        edges = [(START, step), (START, report, save)]
+        assert await _ask_once(Workflow(name="steps", edges=edges)) == answer
+
+
+async def test_a_workflow_without_a_result_is_an_error() -> None:
+    def nothing(node_input: str) -> None:
+        del node_input
+
+    with pytest.raises(RuntimeError, match="returned no text"):
+        await _ask_once(Workflow(name="steps", edges=[(START, nothing)]))
+
+
+# ADK still runs these two older classes, and existing apps use them.
+def _team(name: str, *members: str) -> BaseAgent:
+    agents: list[BaseAgent] = [_fake_agent(member) for member in members]
+    with pytest.warns(DeprecationWarning, match="in favor of Workflow"):
+        return ParallelAgent(name=name, sub_agents=agents)  # pyrefly: ignore[deprecated]
+
+
+def _in_steps(*agents: BaseAgent) -> BaseAgent:
+    with pytest.warns(DeprecationWarning, match="in favor of Workflow"):
+        return SequentialAgent(name="steps", sub_agents=list(agents))  # pyrefly: ignore[deprecated]
+
+
+async def test_parallel_agents_all_keep_their_answer() -> None:
+    both = "safety:\nsafety says é\n\nstyle:\nstyle says é"
+    assert await _ask_once(_team("team", "style", "safety")) == both
+    for before in (_fake_agent("plan"), _team("first", "plan", "price")):
+        assert await _ask_once(_in_steps(before, _team("team", "style", "safety"))) == both
+
+
+async def test_an_agent_after_parallel_agents_gives_the_only_answer() -> None:
+    root = _in_steps(_team("team", "style", "safety"), _fake_agent("judge"))
+    assert await _ask_once(root) == "judge says é"
 
 
 async def test_parallel_calls_in_one_session_run_one_after_another() -> None:

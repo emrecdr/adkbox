@@ -126,7 +126,9 @@ Three folders support them:
   are refused. Monty does not cancel open calls and can still deliver a new one, and each model call
   would cost money.
 - Error messages are scrubbed of the value of each environment variable whose name ends in `_API_KEY`.
-- `ask()` returns the last final, non-thought text of the turn. It raises when the model stopped
+- `ask()` returns the last final, non-thought text of the turn. The result of a plain function in a
+  `Workflow` counts too: text stays as it is, other data becomes JSON. Only the agents of one
+  `ParallelAgent` all keep their text, each under its name. `ask()` raises when the model stopped
   early (for example `MAX_TOKENS`) or returned no text. The error holds the start of a reply that
   was cut off.
 

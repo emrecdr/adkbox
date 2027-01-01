@@ -28,8 +28,10 @@ cmd /c 'git diff --no-color --no-ext-diff HEAD | "<ADKBOX>\.venv\Scripts\python.
 
 - A run can take several minutes and prints nothing until the end. Wait for it: a second run costs money again.
 - Always keep `-I`. Without it, Python can run code from the current project outside the sandbox.
-- For all commits of a branch, replace `HEAD` with `main...HEAD`.
-- `HEAD` leaves out new files that Git does not track. List them first: `git ls-files --others --exclude-standard`. For each source file in that list, run the command again with `--no-index /dev/null NEW_FILE` in place of `HEAD`.
+- For a whole branch, for example before a pull request: run `git fetch`, then replace `HEAD` with `--merge-base origin/main`. When the pull request has another target branch, use that one. This covers all commits of the branch and the uncommitted changes, without the changes of other people.
+- This leaves out new files that Git does not track. List them first: `git ls-files --others --exclude-standard`. Add the source files of that list to the same command, so that one run reviews everything. Put this in place of the `git diff` part, and repeat the second half for each file:
+  - macOS and Linux: `(git diff --no-color --no-ext-diff HEAD; git diff --no-color --no-ext-diff --no-index /dev/null 'NEW_FILE')`
+  - Windows: `(git diff --no-color --no-ext-diff HEAD & git diff --no-color --no-ext-diff --no-index /dev/null "NEW_FILE")`
 - The script reviews source files only. It names what it skipped. It hides keys with a known form, but not a normal password.
 
 ## Build or check an app

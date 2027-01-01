@@ -19,6 +19,7 @@ from google.adk.events import Event
 from google.adk.runners import InMemoryRunner
 from google.adk.workflow import BaseNode
 from google.genai import types
+from pydantic_core import to_json
 
 from agent_bridge.domain import AppName, HostCallPolicy, redact
 
@@ -173,9 +174,15 @@ class ModelUsage:
 
 
 def _visible_text(event: Event) -> str:
-    """Join the text parts of `event` without the model's thoughts."""
+    """Join the text parts of `event` without the model's thoughts.
+
+    A plain function in a `Workflow` gives its result in `output`, without a text part.
+    """
     parts = event.content.parts if event.content and event.content.parts else ()
-    return "\n".join(part.text for part in parts if part.text and not part.thought)
+    text = "\n".join(part.text for part in parts if part.text and not part.thought)
+    if text or event.output is None:
+        return text
+    return event.output if isinstance(event.output, str) else to_json(event.output).decode()
 
 
 class AdkRunnerGateway:
@@ -247,7 +254,7 @@ class AdkRunnerGateway:
         prompt: str,
         session_id: str | None = None,
     ) -> str:
-        """Invoke a registered standalone Google ADK App and return its final non-thought text."""
+        """Invoke a registered standalone Google ADK App and return its final answer."""
         if self._closing:
             raise RuntimeError(f"ADK app '{app_name}' was called after the script ended.")
         runner = self._runners.get(app_name)
@@ -277,7 +284,9 @@ class AdkRunnerGateway:
                 usage = self.usage[app_name]
                 usage.calls += 1
                 message = types.Content(role="user", parts=[types.Part(text=prompt)])
-                last_final_text = ""
+                answers: dict[str, str] = {}
+                parallel_agent = ""
+                has_result = False
 
                 async with aclosing(
                     runner.run_async(
@@ -316,12 +325,24 @@ class AdkRunnerGateway:
                                 f"[{reason.value}]."
                                 + (f" The reply starts with:\n{partial}" if partial else "")
                             )
-                        if text.strip():
-                            last_final_text = text
+                        # A `Workflow` marks its own result with its path, which has no `/`. A slow
+                        # side step can report later, and its text is not the answer.
+                        is_result = any("/" not in p for p in event.node_info.output_for or ())
+                        if text.strip() and (is_result or not has_result):
+                            has_result = is_result
+                            # The last answer counts. Only the agents of one `ParallelAgent` all
+                            # keep theirs: they have branches such as `team.safety`, `team.style`.
+                            parent, _, branch = (event.branch or "").partition(".")
+                            if not branch or parent != parallel_agent:
+                                answers.clear()
+                            parallel_agent = parent
+                            answers[branch] = text
 
-                if not last_final_text:
+                if not answers:
                     raise RuntimeError(f"ADK app '{app_name}' returned no text.")
-                return last_final_text
+                if len(answers) == 1:
+                    return next(iter(answers.values()))
+                return "\n\n".join(f"{name}:\n{text}" for name, text in sorted(answers.items()))
         except TimeoutError as exc:
             raise TimeoutError(
                 f"ADK app '{app_name}' timed out after {self._policy.call_timeout_secs}s."

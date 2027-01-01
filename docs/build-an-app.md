@@ -2,7 +2,7 @@
 
 This page is for people and for coding agents. It is the only full description of how to build an app. Other files link to it.
 
-An app is a folder with one Google ADK agent. A script calls it with `await my_app.ask("...")`: one text goes in, one text comes out. The same folder also runs alone, with `adk web`.
+An app is a folder with one Google ADK agent. A script calls it with `await my_app.ask("...")`: one text goes in, one text comes out. The same folder also runs alone, with `adk web`. A normal Python program can be an app too, without a model: see section 9.
 
 ## 1. Choose the folder
 
@@ -174,6 +174,75 @@ Put `limits.csv` beside `agent.py`. The app reads it at import, so the check of 
 - Copy the longer template in [the developer skill](../.github/skills/adkbox-app-and-bridge-dev/SKILL.md). It has `build_root_agent()` and `build_app()` for the tests, and `resolve_model()`, so that `ADK_MODEL` works. `ADK_MODEL` in `adk_apps/<app>/.env` must apply only to that app.
 - Add the `ask` line of the app to [`AGENTS.md`](../AGENTS.md), and an offline test to [`tests/test_sandbox_bridge.py`](../tests/test_sandbox_bridge.py).
 - Everybody can read this repository. Use no company names, no internal addresses and no private data.
+
+## 9. Use several steps, or a normal Python program
+
+An ADK `Workflow` runs agents and plain functions one after another. The script gets the result of the last step. Text stays as it is, and other data becomes JSON. To get the answers of agents that run at the same time, end with a `JoinNode`: the JSON then has one entry for each agent. The older `ParallelAgent` also works: each answer stands under the name of its agent.
+
+A program needs only one step, and no model. This is a complete `agent.py`:
+
+```python
+from google.adk.workflow import START, Workflow
+
+
+def net_price(node_input: str) -> str:
+    return f"{float(node_input) / 1.21:.2f}"
+
+
+root_agent = Workflow(
+    name="net_price_agent",
+    description="Calculates the price without tax. Uses no model.",
+    edges=[(START, net_price)],
+)
+```
+
+The terminal chat `adk run` does not show the result of a plain function. Try such an app with a script, as in section 5.
+
+A program with its own packages keeps its own Python. The app starts it as a separate process:
+
+```python
+import asyncio
+import subprocess
+
+from google.adk.workflow import START, Workflow
+
+PYTHON = r"C:\work\price-tool\.venv\Scripts\python.exe"
+PROGRAM = r"C:\work\price-tool\main.py"
+
+
+def run_program(text: str) -> str:
+    done = subprocess.run(
+        [PYTHON, "-X", "utf8", PROGRAM],
+        input=text,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=100,
+        check=True,
+    )
+    return done.stdout
+
+
+async def check_prices(node_input: str) -> str:
+    return await asyncio.to_thread(run_program, node_input)
+
+
+root_agent = Workflow(
+    name="price_tool_agent",
+    description="Checks a price list. Uses no model.",
+    edges=[(START, check_prices)],
+)
+```
+
+| Rule | Reason |
+|---|---|
+| Name the parameter of each function `node_input` | ADK gives the text only to this name |
+| Return the result. Do not print it | An empty result is an error. A `print()` in the app mixes its text with the output of the script |
+| Run slow code with `asyncio.to_thread`, as above | Otherwise it stops all other calls, and the time limit does not work |
+| Give the prompt to the program as `input`. Never put it into the command, and never use `shell=True` | A prompt could then start another program |
+| Keep `-X utf8` | Without it, Python on Windows changes letters such as `é` in a pipe |
+| Start with a program that only reads | It runs with your rights, **outside** the sandbox |
+
+These programs do not fit: a program that asks a person or waits for an approval, a web page, a program that never ends, and a program whose result is a file or a picture. Start those directly.
 
 ## Checklist for coding agents
 

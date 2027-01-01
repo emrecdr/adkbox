@@ -229,7 +229,7 @@ This repository ships ready-to-use VS Code GitHub Copilot customizations for bot
   * **`adkbox-runner`** — Read-only + terminal-execute specialist that orchestrates `reviewer` and `architect` in Sandbox Mode without editing workspace files.
   * **`adkbox-developer`** — Full engineering specialist for scaffolding new `adk_apps/*`, evolving `agent_bridge/` / `src/`, writing offline tests, and running the quality gates.
 * **Skills you start yourself (type `/` in Copilot Chat):**
-  * `/adkbox-review` — Review your uncommitted changes, or code in `/src` or in a folder you added.
+  * `/adkbox-review` — Review your uncommitted changes, a whole branch, or code in `/src` or in a folder you added.
   * `/adkbox-new-app` — Build a new Google ADK app, in your own folder or in `adk_apps/`, and check it without a model call.
   * `/adkbox-verify` — Run Ruff, Pyrefly, `pytest -W error`, CLI smoke checks, the check of all apps, ADK `AgentLoader`, the JSON settings blocks in `docs/outer-sandbox.md`, and the project records check.
 * **On-Demand Skills (loaded automatically or via `/<skill-name>`):**
@@ -382,7 +382,7 @@ All inward dependency rules (`adapters -> application/service -> ports -> domain
 
 ### Build Your Own Apps
 
-**[`docs/build-an-app.md`](./docs/build-an-app.md) explains it step by step**, for people and for coding agents: the files, a template to copy, the rules, a check, and a model of Azure OpenAI. In VS Code Copilot Chat, start with `/adkbox-new-app`.
+**[`docs/build-an-app.md`](./docs/build-an-app.md) explains it step by step**, for people and for coding agents: the files, a template to copy, the rules, a check, a model of Azure OpenAI, and how to use a normal Python program. In VS Code Copilot Chat, start with `/adkbox-new-app`.
 
 This repository is public, so keep a company app in a folder of your own, for example in a repository in Azure DevOps. Name that folder in `.env`, without quotes:
 
@@ -418,7 +418,7 @@ $skill = [IO.File]::ReadAllText("$PWD\docs\personal-skill\SKILL.md").Replace("<A
 [IO.File]::WriteAllText("$HOME\.copilot\skills\adkbox\SKILL.md", $skill)
 ```
 
-For Claude Code, use `.claude` instead of `.copilot`. For Antigravity CLI or Gemini CLI, use `.gemini`. Then open your project and ask: *"Use adkbox to review my changes."* The installed skill is a copy. Run the command again when you move this repository, or when `docs/personal-skill/SKILL.md` changes.
+For Claude Code, use `.claude` instead of `.copilot`. For Antigravity CLI or Gemini CLI, use `.gemini`. Then open your project and ask: *"Use adkbox to review my changes."* Before a pull request, ask: *"Use adkbox to review my branch."* The installed skill is a copy. Run the command again when you move this repository, or when `docs/personal-skill/SKILL.md` changes.
 
 **Whole files and folders.** By default, a script can read only the sample code in `/src`. Name the source folders of your own projects in `.env`, without quotes:
 
