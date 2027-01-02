@@ -1904,6 +1904,8 @@ def _run_python(
         input=stdin,
         capture_output=True,
         cwd=REPO_ROOT,
+        # Windows passes a variable with an empty value on only when it is named here.
+        env=dict(os.environ),
         timeout=timeout_secs,
         check=False,
     )
