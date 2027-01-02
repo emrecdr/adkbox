@@ -1,7 +1,8 @@
 """Review files, folders or a diff with the `reviewer` app. This script runs in the sandbox.
 
-    .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py /src/service.py
-    git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox recipes/review.py -
+    .venv/bin/python -m agent_bridge.run_adk_sandbox --apps reviewer recipes/review.py /src
+    git diff HEAD | .venv/bin/python -m agent_bridge.run_adk_sandbox --apps reviewer \\
+        recipes/review.py -
 
 The script checks each finding: the code that the model quotes must be in the file.
 """

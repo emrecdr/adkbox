@@ -149,7 +149,8 @@ def _runtime_hint(message: str, mounts: tuple[ReadOnlyMount, ...]) -> str | None
 def _available_apps_hint(gateway: AgentGatewayPort) -> str:
     names = ", ".join(name.value for name in gateway.app_names) or "none"
     return (
-        f"Available adk apps: {names}. "
+        f"Available adk apps: {names}. Name each app in the command, before the script: "
+        "`--apps NAME,NAME`. "
         "Call them as `await <app>.ask(prompt: str, session_id: str | None = None) -> str`."
     )
 

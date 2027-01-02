@@ -13,14 +13,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agent_bridge.domain import ExitStatus, ReadOnlyMount
+from agent_bridge.domain import AppName, ExitStatus, ReadOnlyMount
 from agent_bridge.ports import AgentGatewayPort
-from agent_bridge.run_adk_sandbox import (
-    REPO_ROOT,
-    configure_sdk_logging,
-    configure_utf8_stdio,
-    run_script,
-)
+from agent_bridge.run_adk_sandbox import REPO_ROOT, configure_utf8_stdio, run_script
 
 SAMPLES = Path(__file__).resolve().parent / "samples"
 # The lines that a correct finding can quote: the cause of the bug, or the place where it shows. A
@@ -80,6 +75,7 @@ async def measure(*, gateway: AgentGatewayPort | None = None) -> Result:
     outcome = await run_script(
         (REPO_ROOT / "recipes" / "review.py").read_text(encoding="utf-8"),
         args=("/samples",),
+        apps=(AppName("reviewer"),),
         mounts=(ReadOnlyMount(host_dir=SAMPLES, virtual_path="/samples"),),
         gateway=gateway,
     )
@@ -91,7 +87,6 @@ async def measure(*, gateway: AgentGatewayPort | None = None) -> Result:
 
 def main() -> None:
     configure_utf8_stdio()  # A model can answer with `→`, which a Windows file or pipe refuses.
-    configure_sdk_logging(debug=False)
     result = asyncio.run(measure())
     print(f"Found {len(result.found)} of {len(result.found | result.missed)} known bugs.")
     print(f"Missed: {', '.join(sorted(result.missed)) or 'none'}")

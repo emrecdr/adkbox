@@ -544,6 +544,23 @@ def test_the_installed_skill_reads_a_change_in_another_project(tmp_path: Path) -
     assert "+price = 'café €'" in json.loads(output)
 
 
+def test_the_installed_skill_gives_a_question_to_the_runner_unchanged(tmp_path: Path) -> None:
+    """No part of the question may reach the shell. The runner prints it instead of an app."""
+    skill = _installed_skill(tmp_path)
+    question = 'café € %PATH% $HOME & echo INJECTED | "quoted" `id` $(id)\n'
+    question_file = tmp_path / "my question.txt"
+    question_file.write_text(question, encoding="utf-8")
+    project = tmp_path / "shop"
+    project.mkdir()
+    (project / "dotenv.py").write_text("raise SystemExit('hostile')\n", encoding="utf-8")
+    changes = {
+        "QUESTION_FILE": str(question_file),
+        "--apps APP_ONE,APP_TWO -": f'"{_echo_script(tmp_path)}" -',
+    }
+    output = _run_shell_block(skill, "QUESTION_FILE", changes, project, PYTHONPATH=str(project))
+    assert json.loads(output).replace("\r\n", "\n") == question
+
+
 def test_one_command_of_the_installed_skill_reads_changed_and_new_files(tmp_path: Path) -> None:
     skill = _installed_skill(tmp_path)
     project = tmp_path / "shop"

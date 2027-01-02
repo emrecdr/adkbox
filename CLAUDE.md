@@ -26,7 +26,7 @@ uv run pytest -W error                     # all offline tests; live tests need 
 uv run pytest -W error "tests/test_sandbox_bridge.py::test_syntax_error_returns_validation_error"
 uv run pytest -m live                      # live Gemini tests (needs GOOGLE_API_KEY in .env, uses its quota)
 uv run python -m evals.review_quality      # count the known bugs that the reviewer finds (one real model call)
-uv run python -m agent_bridge.run_adk_sandbox --check   # list all apps and their problems, no model call
+uv run python -m agent_bridge.run_adk_sandbox --check   # list all apps, the allowed ones and their problems, no model call
 uv run adk web adk_apps                    # standalone ADK web UI for all apps
 uv run adk run adk_apps/reviewer           # standalone terminal chat with one app
 ```
@@ -61,18 +61,22 @@ Three folders support them:
 
 ### Sandbox run flow
 
-1. `run_adk_sandbox.main()` hides `google_adk` / `google_genai` logs unless `ADKBOX_DEBUG=1`,
-   reads the script from stdin or from a `.py` path (an interactive terminal gets usage text and
-   exit 2), and calls `run_script()`, the composition root. Text after the path becomes `args`. Stdin
+1. `run_adk_sandbox.main()` takes the app names from `--apps`, which must come first, and reads the
+   script from stdin or from a `.py` path (an interactive terminal gets usage text and
+   exit 2). Then it calls `run_script()`, the composition root. Text after the path becomes `args`. Stdin
    becomes `piped_text` only when `args` has a `-`: a terminal can keep an unused pipe open forever.
+   A `-` in place of the path is a question: `ask_question()` sends the piped text to each named app. It needs no
+   script, so it does not use the sandbox, and the limits of a script do not apply. The steps below are for a script.
 2. `run_script()` builds `ReadOnlyMount`s from `DEFAULT_READ_ONLY_MOUNTS` and a `SandboxRequest`
    that lists the repo root as a forbidden root.
 3. An injected `gateway` (tests) is used as-is, and `.env` is never read. Otherwise the root
    loads `.env`, parses `HostCallPolicy` from `ADK_MAX_CONCURRENCY` / `ADK_CALL_TIMEOUT_SECS`
    and the script wall-clock limit from `ADK_SCRIPT_TIMEOUT_SECS`, adds the mounts from
-   `ADKBOX_EXTRA_MOUNTS`, checks the folder in `ADKBOX_APPS_DIR` (a folder without an app is an error), and calls
-   `application.validate_sandbox_request()` before any app loads.
-   Then it calls `adk_adapter.discover_adk_apps()` and opens `AdkRunnerGateway` (one `InMemoryRunner` per app).
+   `ADKBOX_EXTRA_MOUNTS`, checks the folder in `ADKBOX_APPS_DIR` (a folder without an app is an error),
+   reads the allowed apps from `ADKBOX_ALLOWED_APPS`, and calls
+   `application.validate_sandbox_request()`. One named app that is not allowed ends the run with
+   `[App Not Allowed]`. All of this happens before any app starts.
+   Then `_run_with_apps()` opens `AppProcessGateway` (one process per named app) inside `LimitedGateway`.
    `RunSandboxScriptUseCase.execute()` validates every request again, also with an injected gateway.
 4. `monty_adapter.MontySandboxAdapter` turns the gateway into a virtual `adk` module: one
    submodule per app, each with an `ask` function and a generated `.pyi` stub. `pydantic-monty`
@@ -87,27 +91,49 @@ Three folders support them:
    After a failure, `[Unprinted Replies]` shows the paid replies that stdout lacks, shortened.
 6. `run_script()` prepends one `[App Skipped] <app>: <error>` line per app that failed to load or start and
    an `[App Cleanup Failed]` line when an app fails to shut down (the exit code does not change),
+   a `[Log Failed]` line when `adkbox.log` cannot be written,
    and appends a `.env` setup hint when the error says no API key was provided. The last lines are
    `[Usage] <app>: ...`, one per app that the script called.
 
-### App discovery (`discover_adk_apps`)
+### Apps: find, allow, load
 
-- Scans the packages in `adk_apps/`, and in the user's own folder `ADKBOX_APPS_DIR`. When both have an app
-  with the same name, only the user's own app loads. If it is broken, the other one does not take over:
+- `process_adapter.find_app_folders()` lists the folders in `adk_apps/`, and in the user's own folder
+  `ADKBOX_APPS_DIR`. It runs no code of an app. When both have an app
+  with the same name, only the user's own app counts. If it is broken, the other one does not take over:
   code meant for one model provider could then go to another. A folder counts as an app when
   it has `agent.py` or `root_agent.yaml`, as in ADK; other folders are ignored.
-- Returns `DiscoveredApps`: `.apps` (name to `App`) and `.failures` (name to error line). An app
-  whose `agent.py` raises, exits, or defines no valid `app` / `root_agent`, or whose `App.name`
-  differs from the folder name, goes to `.failures`; the other apps still load. So does a folder with a
-  name that is not a valid `AppName`, or without `agent.py`.
-- `check_apps()` (`--check`) starts and stops each app and looks up its models, without a model call. It prints
-  `[Apps Folder]`, `[App OK]` and `[App Problem]` lines, and exits with `1` when an app has a problem.
-- Uses the module-level `app` when it is an `App`. Otherwise wraps `root_agent`.
+- `ADKBOX_ALLOWED_APPS` maps each allowed app to the variables that it may read. Without the setting, only the
+  apps in `adk_apps/` are allowed. With it, only the listed apps, and each named variable must have a value. An
+  error about a wrong entry names its position and never its text: someone can write a key in place of its name.
+- The settings in `_USER_SETTINGS` count only when they are in `.env`. Another value in the terminal stops the
+  run: a coding agent controls the terminal, and the user does not see such a value in the command.
+- `_Settings.program()` builds the environment of each app: the named variables, `_SYSTEM_VARIABLES`, and
+  `PYTHON_DOTENV_DISABLED=1`. Without the last one, an app or a package such as LiteLLM can load the `.env`
+  with the keys of all apps.
+- `adk_adapter.load_app()` runs in the process of the app. It uses the module-level `app` when it is an `App`, and
+  otherwise wraps `root_agent`. An app whose `agent.py` raises, exits, or defines no valid `app` / `root_agent`,
+  whose `App.name` differs from the folder name, or whose runner cannot start, goes to `failures`; the other apps
+  still start.
+- `check_apps()` (`--check`) starts and stops each allowed app and looks up its models, without a model call. It
+  prints `[Apps Folder]`, `[App OK]`, `[App Not Allowed]` and `[App Problem]` lines, and exits with `1` when an
+  app has a problem.
 - A non-default apps directory is imported under a synthetic namespace without changing
   `sys.path`. This is why code inside an app must use relative imports.
-- A new app needs no bridge code. It appears as `from adk import <app>` automatically.
+- A new app needs no bridge code. It appears as `from adk import <app>` when the command names it.
 
-### Gateway (`AdkRunnerGateway`)
+### One process per app
+
+- The runner process reads `.env` and holds all keys, so it never imports ADK or an app. A test checks this.
+- `AppProcessGateway` starts `app_worker.py` once per named app and run. They exchange one JSON message per line.
+  The app itself gets other files as stdin and stdout, so its `print()` goes to stderr and cannot break a message.
+- An app that ends, breaks the protocol, or blocks past its time limit is stopped, with each program that it
+  started. Only its own calls fail. The app reports its usage at once, so a later crash does not hide the cost.
+  `ProcessLimits` holds the times. A process whose runner is gone ends by itself.
+- `LimitedGateway` in `application.py` holds the limits that all apps share, and reports each call to the log.
+- `adkbox.log` in the repo root gets one line per call: time, app, duration and status. Never add a prompt, a
+  reply, an error text or a key to it.
+
+### Gateways (`LimitedGateway` and `AdkRunnerGateway`)
 
 - Every call uses `user_id="coding_agent"`. A call without `session_id` gets a random one.
   Sessions live only for one script run.
@@ -121,11 +147,11 @@ Three folders support them:
   The timeout starts after the lock and semaphore are acquired, so queue time does not count.
 - TLS certificates are the Gemini client's choice: the operating system's store, or the PEM file
   in `SSL_CERT_FILE`. Do not patch `ssl` (for example with `truststore`): that ignores `SSL_CERT_FILE`.
-- An app whose runner cannot start goes to `failures`; the other apps still work.
 - When the script ends, calls that are still open are cancelled before the apps close, and new calls
   are refused. Monty does not cancel open calls and can still deliver a new one, and each model call
   would cost money.
-- Error messages are scrubbed of the value of each environment variable whose name ends in `_API_KEY`.
+- `app_worker.py` removes from each error text the value of each environment variable whose name shows a secret
+  (`_SECRET_NAME_ENDINGS` in `domain.py`).
 - `ask()` returns the last final, non-thought text of the turn. The result of a plain function in a
   `Workflow` counts too: text stays as it is, other data becomes JSON. Only the agents of one
   `ParallelAgent` all keep their text, each under its name. `ask()` raises when the model stopped
@@ -156,7 +182,8 @@ Three folders support them:
 
 ## Tests
 
-The bridge tests are in `tests/test_sandbox_bridge.py`. `tests/test_review_script.py` runs the review
+The bridge tests are in `tests/test_sandbox_bridge.py`. `tests/test_allowed_apps.py` starts real app processes
+without a model, for the allowed apps, their variables and broken apps. `tests/test_review_script.py` runs the review
 script and the documented install command of the personal skill. `tests/test_review_quality.py` checks the
 counting in `evals/`. The records checker has its own self-test:
 `python3 docs/project-records/tools/selftest.py`. CI runs it on every system.
@@ -168,11 +195,14 @@ counting in `evals/`. The records checker has its own self-test:
   `-W error` fails.
 - Use `monkeypatch` only for environment variables: the settings and API keys `run_adk_sandbox.py` reads, and
   `ADK_MODEL` / app `.env` handling in `adk_apps/`. Give each test a `tmp_path` root with no real `.env`, so `load_dotenv()` does not leak values into later tests.
-- The `no_own_folders` fixture in `tests/conftest.py` empties `ADKBOX_EXTRA_MOUNTS` and `ADKBOX_APPS_DIR` for every test, so your own folders do not reach the tests.
+- To set `ADKBOX_ALLOWED_APPS`, `ADKBOX_APPS_DIR` or `ADKBOX_EXTRA_MOUNTS` in a test, use `write_user_setting()` in
+  `tests/conftest.py`. It writes `.env` too, because the runner refuses a value that is only in the environment.
+- The `no_own_folders` fixture in `tests/conftest.py` removes `ADKBOX_EXTRA_MOUNTS`, `ADKBOX_APPS_DIR` and `ADKBOX_ALLOWED_APPS` for every test, so your own settings do not reach the tests.
 - Mark network tests `@pytest.mark.live`, call `_require_live_api_key()`, and run the script with
   `_run_live_script()`. It uses a separate process, because ADK leaves its Gemini connection open and
   `-W error` would fail on that. The default run must stay offline: `addopts` in `pyproject.toml`
   leaves the live tests out.
+- To test a limit on time in `process_adapter.py`, pass `ProcessLimits`. Do not patch the module.
 - Tests that call `configure_sdk_logging` use the `restore_sdk_loggers` fixture, so the global
   logger state does not leak into later tests.
 

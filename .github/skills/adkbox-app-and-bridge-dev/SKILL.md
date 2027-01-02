@@ -96,7 +96,7 @@ Read [docs/build-an-app.md](../../../docs/build-an-app.md) first. It holds the r
 5. **Verify dual discovery:**
    - Standalone ADK: `.venv/bin/python -c 'from google.adk.cli.utils.agent_loader import AgentLoader; print(AgentLoader("adk_apps").list_agents())'`
    - All apps and their problems, without a model call: `.venv/bin/python -m agent_bridge.run_adk_sandbox --check`
-   - Sandbox bridge: `agent_bridge.adk_adapter.discover_adk_apps` automatically exposes `from adk import <app_name>` with generated `.pyi` stubs.
+   - Sandbox bridge: `--apps <app_name>` exposes `from adk import <app_name>` with a generated `.pyi` stub. An app in `adk_apps/` needs no entry in `ADKBOX_ALLOWED_APPS`, unless the user set that list.
 6. **Add offline test coverage:** Use `DeterministicFakeLlm(BaseLlm)` in [tests/test_sandbox_bridge.py](../../../tests/test_sandbox_bridge.py) (overriding `@property def capabilities(self) -> LlmCapabilities`).
 
 ## Workflow B — Evolve `agent_bridge/` or `src/`
@@ -110,7 +110,9 @@ Respect these import boundaries (AST tests verify the forbidden imports):
 | `agent_bridge/application.py` | stdlib + `agent_bridge.domain`, `agent_bridge.ports` |
 | `agent_bridge/adk_adapter.py` | stdlib + `google-adk`, `google-genai`, `agent_bridge.domain` (no `os`, `dotenv`, `pydantic_monty`, `stdio`) |
 | `agent_bridge/monty_adapter.py` | stdlib + `pydantic-monty`, `agent_bridge.domain`, `agent_bridge.ports` (no `os`, `dotenv`, `google`) |
-| `agent_bridge/run_adk_sandbox.py` | All bridge modules + `python-dotenv` + `os` + `sys` (pure composition root) |
+| `agent_bridge/process_adapter.py` | stdlib + `agent_bridge.domain` (no `os`, `dotenv`, `google`, `pydantic_monty`) |
+| `agent_bridge/app_worker.py` | stdlib + `agent_bridge.adk_adapter`, `agent_bridge.domain` (no `dotenv`, `pydantic_monty`). The process of one app |
+| `agent_bridge/run_adk_sandbox.py` | `python-dotenv` + `os` + `sys` + the bridge modules, except `adk_adapter.py` and `app_worker.py`: this process holds all keys, so it loads no app |
 | `src/{domain,ports,service,adapters}.py` | Strictly inward: `domain` <- `ports` <- `service` / `adapters` |
 
 **Adding a read-only mount:** A user adds folders of other projects with `ADKBOX_EXTRA_MOUNTS` in `.env`; this needs no code. For a folder of this repository, append a disjoint `(relative_host_dir, "/virtual_posix_path")` tuple to `DEFAULT_READ_ONLY_MOUNTS` in `agent_bridge/run_adk_sandbox.py`. Never mount `.`. `validate_disjoint_mounts` refuses any directory with a secret file at any depth, such as `.env`, `*.pem` or `credentials.json` (templates such as `.env.example` and the public `cacert.pem` are allowed).
@@ -129,8 +131,9 @@ Respect these import boundaries (AST tests verify the forbidden imports):
 2. Verify CLI subprocess smoke checks:
    - Empty stdin → exit `2`
    - Read `/src/service.py` → exit `0`
-   - `await reviewer.ask(123)` → exit `2` (`[TypeCheck Error]`)
+   - `await reviewer.ask(123)` with `--apps reviewer` → exit `2` (`[TypeCheck Error]`)
+   - Any text with `--apps no_such_app -` → exit `2` (`[App Not Allowed]`)
    - `Path("/src/../.env").read_text()` → exit `1` (`[Sandbox Runtime Error]`)
-   - `--check` in place of a script → exit `0`, with one `[App OK]` line per app
+   - `--check` in place of a script → exit `0`, with one `[App OK]` line per allowed app
 3. If the architecture, security model, or sandbox limits changed, update [docs/project-records/ARCHITECTURE.md](../../../docs/project-records/ARCHITECTURE.md). If an error header, limit, or setting changed, update `AGENTS.md`, `README.md`, `CLAUDE.md`, and the `adkbox-sandbox-orchestration` skill together.
 4. Run the project records check from [AGENTS.md](../../../AGENTS.md).

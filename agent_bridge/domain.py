@@ -4,6 +4,7 @@ import fnmatch
 import keyword
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import astuple, dataclass, field
 from enum import IntEnum
 from pathlib import Path, PurePosixPath
@@ -47,6 +48,27 @@ _SECRET_FILE_PATTERNS = (
 _SECRET_FILE_RE = re.compile("|".join(map(fnmatch.translate, _SECRET_FILE_PATTERNS)))
 
 
+# The name of a variable shows that its value is a secret. An app can use any model provider, or
+# another service, for example with AZURE_OPENAI_API_KEY or DATABASE_PASSWORD.
+_SECRET_NAME_ENDINGS = (
+    "_KEY",
+    "_SECRET",
+    "_TOKEN",
+    "_PASSWORD",
+    "_PAT",
+    "_CONNECTION_STRING",
+)
+
+
+def secret_values(environment: Mapping[str, str]) -> tuple[str, ...]:
+    """Return the values that must never be printed."""
+    return tuple(
+        value.strip()
+        for name, value in environment.items()
+        if name.upper().endswith(_SECRET_NAME_ENDINGS)
+    )
+
+
 def redact(text: str, secrets: tuple[str, ...]) -> str:
     """Replace every secret in `text`; very short values are skipped, they match normal text."""
     for secret in secrets:
@@ -86,6 +108,31 @@ class AppName:
 
     def __str__(self) -> str:
         return self.value
+
+
+@dataclass(frozen=True, slots=True)
+class AppProgram:
+    """One app that the user allows, with the only environment variables that its process gets."""
+
+    name: AppName
+    apps_dir: Path
+    environment: Mapping[str, str] = field(repr=False)  # It can hold a key.
+
+
+@dataclass(frozen=True, slots=True)
+class ModelUsage:
+    """Model calls and tokens of one app in one run. Output includes thinking tokens."""
+
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    def __add__(self, other: ModelUsage) -> ModelUsage:
+        return ModelUsage(
+            self.calls + other.calls,
+            self.input_tokens + other.input_tokens,
+            self.output_tokens + other.output_tokens,
+        )
 
 
 @dataclass(frozen=True, slots=True)

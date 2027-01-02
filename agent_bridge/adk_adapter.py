@@ -7,11 +7,9 @@ import importlib.machinery
 import importlib.util
 import sys
 import uuid
-from collections import defaultdict
-from contextlib import AsyncExitStack, aclosing
-from dataclasses import dataclass
+from collections.abc import Callable
+from contextlib import aclosing
 from pathlib import Path
-from typing import Any
 
 from google.adk.agents import BaseAgent, LlmAgent
 from google.adk.apps import App
@@ -21,7 +19,7 @@ from google.adk.workflow import BaseNode
 from google.genai import types
 from pydantic_core import to_json
 
-from agent_bridge.domain import AppName, HostCallPolicy, redact
+from agent_bridge.domain import AppName, ModelUsage
 
 _COMPLETE_FINISH_REASONS = frozenset(
     {types.FinishReason.STOP, types.FinishReason.FINISH_REASON_UNSPECIFIED}
@@ -59,18 +57,11 @@ def _resolve_apps_namespace(apps_dir: Path) -> str:
     return namespace
 
 
-@dataclass(frozen=True, slots=True)
-class DiscoveredApps:
-    """Healthy ADK Apps by name, plus app folders whose `agent.py` failed to load."""
-
-    apps: dict[AppName, App]
-    failures: dict[str, str]
-
-
-def _load_app(namespace: str, apps_dir: Path, app_name: AppName) -> App:
+def load_app(apps_dir: Path, app_name: AppName) -> App:
+    """Import one app folder. This runs the code of the app."""
     if not (apps_dir / app_name.value / "agent.py").is_file():
         raise ValueError("The runner needs agent.py. It cannot use root_agent.yaml.")
-    agent_mod = importlib.import_module(f"{namespace}.{app_name}.agent")
+    agent_mod = importlib.import_module(f"{_resolve_apps_namespace(apps_dir)}.{app_name}.agent")
     candidate_app = getattr(agent_mod, "app", None)
     if isinstance(candidate_app, App):
         if candidate_app.name != app_name.value:
@@ -90,65 +81,13 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def _reason(exc: BaseException) -> str:
+def error_line(exc: BaseException) -> str:
+    """Name an error and its cause in one line."""
     # Some errors, such as those of Pydantic, name the cause only after the first line.
     return _one_line(f"{type(exc).__name__}: {exc}").rstrip(": ")
 
 
-def list_app_folders(apps_dir: Path) -> list[str]:
-    """Name the folders that ADK itself would accept as an app, also when the runner cannot."""
-    return [
-        folder.name
-        for folder in apps_dir.iterdir()
-        if (folder / "agent.py").is_file() or (folder / "root_agent.yaml").is_file()
-    ]
-
-
-def discover_adk_apps(*apps_dirs: Path) -> DiscoveredApps:
-    """Discover standalone Google ADK Apps in all folders; one broken app never hides others.
-
-    When folders share an app name, only the app in the last folder loads. If that one is broken,
-    the other does not take over: code meant for one model provider could then go to another.
-    """
-    folders: dict[str, Path] = {}
-    for apps_dir in apps_dirs:
-        if apps_dir.is_dir():
-            folders |= dict.fromkeys(list_app_folders(apps_dir), apps_dir)
-
-    apps: dict[AppName, App] = {}
-    failures: dict[str, str] = {}
-    for name, apps_dir in sorted(folders.items()):
-        try:
-            app_name = AppName(name)
-            apps[app_name] = _load_app(_resolve_apps_namespace(apps_dir), apps_dir, app_name)
-        except (Exception, SystemExit) as exc:
-            failures[name] = _reason(exc)
-    return DiscoveredApps(apps=apps, failures=failures)
-
-
-@dataclass(frozen=True, slots=True)
-class AppsReport:
-    """One line per app: what it is, or what is wrong with it."""
-
-    healthy: dict[str, str]
-    problems: dict[str, str]
-
-
-async def check_discovered_apps(discovery: DiscoveredApps) -> AppsReport:
-    """Start and stop each app without a model call."""
-    healthy: dict[str, str] = {}
-    problems = dict(discovery.failures)
-    for app_name, app in discovery.apps.items():
-        try:
-            async with InMemoryRunner(app=app):
-                description = _describe(app)
-            healthy[app_name.value] = description
-        except Exception as exc:
-            problems[app_name.value] = _reason(exc)
-    return AppsReport(healthy=healthy, problems=problems)
-
-
-def _describe(app: App) -> str:
+def describe_app(app: App) -> str:
     """Name the models and the purpose of `app`. Raises when ADK does not know a model."""
     root = app.root_agent
     models: list[str] = []
@@ -164,15 +103,6 @@ def _describe(app: App) -> str:
     return f"{names}. {description or 'No description.'}"
 
 
-@dataclass(slots=True)
-class ModelUsage:
-    """Model calls and tokens of one app in one run. Output includes thinking tokens."""
-
-    calls: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
-
-
 def _visible_text(event: Event) -> str:
     """Join the text parts of `event` without the model's thoughts.
 
@@ -186,67 +116,35 @@ def _visible_text(event: Event) -> str:
 
 
 class AdkRunnerGateway:
-    """Driven Google ADK adapter implementing `AgentGatewayPort` via `InMemoryRunner`."""
+    """Driven Google ADK adapter implementing `AgentGatewayPort` via `InMemoryRunner`.
+
+    It runs one app. The limits for all apps together are in `LimitedGateway`. An error text can
+    quote a key: `app_worker.py` hides it.
+    """
 
     def __init__(
-        self,
-        apps: dict[AppName, App],
-        *,
-        policy: HostCallPolicy | None = None,
-        redact_secrets: tuple[str, ...] = (),
+        self, app: App, *, call_timeout_secs: float, report_usage: Callable[[ModelUsage], None]
     ) -> None:
-        resolved_policy = policy or HostCallPolicy()
-        self._apps = dict(apps)
-        self._policy = resolved_policy
-        self._redact_secrets = redact_secrets
-        self._semaphore = asyncio.Semaphore(resolved_policy.max_concurrency)
-        self._stack = AsyncExitStack()
-        self._runners: dict[AppName, InMemoryRunner] = {}
-        self._open_calls: set[asyncio.Task[Any]] = set()
-        self._closing = False
-        self._accepted_calls = 0
-        self._out_of_daily_quota: set[AppName] = set()
-        self.failures: dict[str, str] = {}
-        self.usage: defaultdict[AppName, ModelUsage] = defaultdict(ModelUsage)
-        self._session_locks: defaultdict[tuple[AppName, str], asyncio.Lock] = defaultdict(
-            asyncio.Lock
-        )
-
-    @property
-    def app_names(self) -> tuple[AppName, ...]:
-        """Apps whose runner started; the others are in `failures`."""
-        return tuple(sorted(self._runners))
+        """Raises when ADK cannot run `app`."""
+        self._runner = InMemoryRunner(app=app)
+        # `InMemoryRunner` does not take this `Runner` option as an argument.
+        self._runner.auto_create_session = True
+        self.app_names = (AppName(app.name),)
+        self._call_timeout_secs = call_timeout_secs
+        self._is_out_of_daily_quota = False
+        self.usage = ModelUsage()
+        self._report_usage = report_usage
 
     async def __aenter__(self) -> AdkRunnerGateway:
-        await self._stack.__aenter__()
-        try:
-            for app_name, app in self._apps.items():
-                try:
-                    runner = await self._stack.enter_async_context(InMemoryRunner(app=app))
-                except Exception as exc:
-                    self.failures[app_name.value] = _reason(exc)
-                    continue
-                # `InMemoryRunner` does not take this `Runner` option as an argument.
-                runner.auto_create_session = True
-                self._runners[app_name] = runner
-        except BaseException:
-            await self._stack.aclose()
-            raise
         return self
 
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        # Monty does not cancel the calls of a script that failed or timed out.
-        # It can also deliver one more call after this point, so `ask` refuses new ones.
-        self._closing = True
-        for task in self._open_calls:
-            task.cancel()
-        await asyncio.gather(*self._open_calls, return_exceptions=True)
-        await self._stack.__aexit__(exc_type, exc_val, exc_tb)
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self._runner.close()
+
+    def _add_usage(self, usage: ModelUsage) -> None:
+        # At once: an app that stops or blocks later has still cost money.
+        self.usage += usage
+        self._report_usage(self.usage)
 
     async def ask(
         self,
@@ -255,41 +153,21 @@ class AdkRunnerGateway:
         session_id: str | None = None,
     ) -> str:
         """Invoke a registered standalone Google ADK App and return its final answer."""
-        if self._closing:
-            raise RuntimeError(f"ADK app '{app_name}' was called after the script ended.")
-        runner = self._runners.get(app_name)
-        if runner is None:
-            available = ", ".join(str(name) for name in sorted(self._runners)) or "<none>"
-            raise ValueError(f"Unknown ADK app '{app_name}'. Available: {available}")
-        # Refuse before the queue: a script that asks for too much must not first pay for the rest.
-        if self._accepted_calls >= self._policy.max_calls:
-            raise RuntimeError(
-                f"A script can make at most {self._policy.max_calls} model calls. "
-                "Split the work across runs."
-            )
-        self._accepted_calls += 1
-
         sid = session_id or f"s_{uuid.uuid4().hex[:12]}"
-        lock = self._session_locks[app_name, sid]
-        task = asyncio.current_task()
-        assert task is not None
-        self._open_calls.add(task)
 
         try:
-            # The timeout comes last, so time spent queued does not use up the call's budget.
-            async with lock, self._semaphore, asyncio.timeout(self._policy.call_timeout_secs):
-                if app_name in self._out_of_daily_quota:
+            async with asyncio.timeout(self._call_timeout_secs):
+                if self._is_out_of_daily_quota:
                     # No retry can help before the next day, so do not start this queued call.
                     raise RuntimeError(f"ADK app '{app_name}' was not called.\n{_DAILY_QUOTA_HINT}")
-                usage = self.usage[app_name]
-                usage.calls += 1
+                self._add_usage(ModelUsage(calls=1))
                 message = types.Content(role="user", parts=[types.Part(text=prompt)])
                 answers: dict[str, str] = {}
                 parallel_agent = ""
                 has_result = False
 
                 async with aclosing(
-                    runner.run_async(
+                    self._runner.run_async(
                         user_id="coding_agent",
                         session_id=sid,
                         new_message=message,
@@ -297,9 +175,12 @@ class AdkRunnerGateway:
                 ) as agen:
                     async for event in agen:
                         if (tokens := event.usage_metadata) and not event.partial:
-                            usage.input_tokens += tokens.prompt_token_count or 0
-                            usage.output_tokens += (tokens.candidates_token_count or 0) + (
-                                tokens.thoughts_token_count or 0
+                            self._add_usage(
+                                ModelUsage(
+                                    input_tokens=tokens.prompt_token_count or 0,
+                                    output_tokens=(tokens.candidates_token_count or 0)
+                                    + (tokens.thoughts_token_count or 0),
+                                )
                             )
                         if event.error_code:
                             detail = event.error_message or "Unknown ADK model error"
@@ -307,7 +188,7 @@ class AdkRunnerGateway:
                             if event.error_code == "RESOURCE_EXHAUSTED":
                                 # The error names the quota, such as `GenerateRequestsPerDay...`.
                                 if "PerDay" in detail:
-                                    self._out_of_daily_quota.add(app_name)
+                                    self._is_out_of_daily_quota = True
                                     failure += f"\n{_DAILY_QUOTA_HINT}"
                                 elif "PerMinute" in detail:
                                     failure += f"\n{_SHORT_QUOTA_HINT}"
@@ -345,17 +226,9 @@ class AdkRunnerGateway:
                 return "\n\n".join(f"{name}:\n{text}" for name, text in sorted(answers.items()))
         except TimeoutError as exc:
             raise TimeoutError(
-                f"ADK app '{app_name}' timed out after {self._policy.call_timeout_secs}s."
+                f"ADK app '{app_name}' timed out after {self._call_timeout_secs}s."
             ) from exc
-        except RuntimeError as exc:
-            scrubbed = redact(str(exc), self._redact_secrets)
-            if scrubbed != str(exc):
-                raise RuntimeError(scrubbed) from None
+        except RuntimeError:
             raise
         except Exception as exc:
-            detail = redact(str(exc), self._redact_secrets)
-            raise RuntimeError(
-                f"ADK app '{app_name}' raised {type(exc).__name__}: {detail}"
-            ) from None
-        finally:
-            self._open_calls.discard(task)
+            raise RuntimeError(f"ADK app '{app_name}' raised {type(exc).__name__}: {exc}") from None

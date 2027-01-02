@@ -49,3 +49,4 @@ Little code to maintain, and one command to learn. Agents must split very large 
 - 2026-12-23: a separate limit on model calls is built, because the first reason is no longer true, see `2026-12-23-limit-model-calls-and-file-reads-separately`.
 - 2026-12-23: script arguments and piped text are built, see `2026-12-23-review-changes-with-a-ready-made-script`.
 - 2026-12-25: the user asked for a check of the app folders, so `--check` is built. The reason against `--doctor` is no longer true: `uv run pytest` does not see apps outside this repository.
+- 2027-01-02: the allowlist of apps, an `--apps` option that limits a run, and a log without text are built, see `2027-01-02-allow-apps-by-name-and-run-each-in-its-own-process`.

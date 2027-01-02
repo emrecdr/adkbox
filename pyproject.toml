@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "google-adk>=2.0",
     "pydantic-monty",
-    "python-dotenv",
+    "python-dotenv>=1.2",  # Older versions ignore PYTHON_DOTENV_DISABLED, which hides the keys.
 ]
 
 [project.optional-dependencies]

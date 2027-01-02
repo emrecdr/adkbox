@@ -29,6 +29,8 @@ This sandbox can block folders outside the workspace. When you set `ADKBOX_EXTRA
 
 `allowedDomains` lists only the Gemini API. When an own app uses another provider, add its host name, on macOS and on Windows. For Azure OpenAI, this is the host name in `AZURE_OPENAI_ENDPOINT`, for example `your-resource.openai.azure.com`.
 
+When another project is open, this sandbox can block the log file `adkbox.log` in the folder of ADK Box. The run then prints `[Log Failed]`, and its result is valid.
+
 On macOS, this sandbox blocks the certificate service of the system. Gemini calls then fail with `OSStatus -26276`. Set `SSL_CERT_FILE=/etc/ssl/cert.pem` in `.env`.
 
 **Windows 11 User `settings.json`:** *(Note: full terminal sandbox parity is supported in WSL2; native Windows host terminal sandboxing is experimental)*

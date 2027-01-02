@@ -40,3 +40,4 @@ Company apps can stay in a private repository, and their code can go to Azure in
 ## Updates
 
 - 2026-12-25: a folder without an app now stops the run. Before, a folder one level too high gave no message, and the demo app got the code. An app without `__init__.py` now loads, as in ADK.
+- 2027-01-02: an own app must also be in `ADKBOX_ALLOWED_APPS`, and gets only the variables named there, see `2027-01-02-allow-apps-by-name-and-run-each-in-its-own-process`. The runner now also hides the values of variables such as `AZURE_CLIENT_SECRET`.
